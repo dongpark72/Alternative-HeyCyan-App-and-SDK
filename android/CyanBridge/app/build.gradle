@@ -203,7 +203,7 @@ android {
         // and `adb install -r` upgrades in place. It is a self-signed debug key in a public fork:
         // never use it for a release build.
         cyan03debug {
-            storeFile = rootProject.file("tools/ci/debug.keystore")
+            storeFile = rootProject.file("../../tools/ci/debug.keystore")
             storePassword = "cyanbridge"
             keyAlias = "cyanbridge-cy03-debug"
             keyPassword = "cyanbridge"
@@ -219,7 +219,7 @@ android {
             // Use scripts/install_debug_keep_data.sh to install; opt out with -PcyanbridgeDefaultDebugKey.
             if (keystorePropertiesFile.exists() && !project.hasProperty("cyanbridgeDefaultDebugKey")) {
                 signingConfig = signingConfigs.release
-            } else if (rootProject.file("tools/ci/debug.keystore").exists()) {
+            } else if (rootProject.file("../../tools/ci/debug.keystore").exists()) {
                 // Same key on every machine and CI run, so field-test APKs overwrite each other.
                 signingConfig = signingConfigs.cyan03debug
             }

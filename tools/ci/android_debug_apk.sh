@@ -55,9 +55,15 @@ if [[ -n "$aapt2" ]]; then
 fi
 
 # The debug APK is signed with the fixed tools/ci/debug.keystore so every field-test build has the
-# same certificate and `adb install -r` upgrades in place. Print the signer so a run shows it.
+# same certificate and `adb install -r` upgrades in place. Print the signer so a run shows it, and
+# fail if the build fell back to a generated debug key.
 APKSIGNER="$(find "$SDK/build-tools" -maxdepth 2 -name apksigner -type f | sort | tail -1)"
 if [[ -n "$APKSIGNER" ]]; then
   echo "== APK signer"
-  "$APKSIGNER" verify --print-certs "$apk" | sed -n '1,4p' || true
+  "$APKSIGNER" verify --print-certs "$apk" | sed -n '1,4p'
+  expected="d151e276f954c4da58ada824099af0367e1ae63dca018d2dfc39245e61fbf51f"
+  if ! "$APKSIGNER" verify --print-certs "$apk" | grep -qi "$expected"; then
+    echo "The debug APK is not signed with tools/ci/debug.keystore (expected SHA-256 $expected)" >&2
+    exit 1
+  fi
 fi
