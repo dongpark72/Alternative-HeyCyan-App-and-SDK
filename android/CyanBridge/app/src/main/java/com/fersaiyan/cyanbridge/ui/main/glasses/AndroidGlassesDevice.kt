@@ -28,6 +28,13 @@ internal interface AndroidGlassesDevice : GlassesDevice {
     /** Mirrors the family's connection, battery and storage into the status views and dashboard. */
     fun renderConnectionStatus(connected: Boolean)
 
+    /**
+     * The level this family last reported, for the dashboard gating. Families whose battery is
+     * reported per request (Eyevue) keep showing it; the default is "unknown" for the families
+     * that write the dashboard themselves.
+     */
+    fun currentBatteryPercent(): Int? = null
+
     /** Prepares the family's managers after the dashboard gating applied this profile. */
     fun onSelectedForDashboard() {}
 

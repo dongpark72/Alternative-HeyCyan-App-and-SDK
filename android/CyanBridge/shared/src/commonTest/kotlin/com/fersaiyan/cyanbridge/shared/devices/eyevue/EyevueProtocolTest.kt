@@ -109,6 +109,33 @@ class EyevueProtocolTest {
     }
 
     @Test
+    fun parsesGlassesAiSessionNotification() {
+        // Real CY 03 frames captured while the wearer said "Hey Star": the glasses open their own
+        // AI session with 0x45 and payload[5]=1 instead of starting a 151 voice stream.
+        val opened = EyevueProtocol.parseDatagram(
+            byteArrayOf(
+                0xAC.toByte(), 0x55, 0x00, 0x0C, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x01, 0x00, 0x00, 0x00, 0x00, 0x46,
+            ),
+        )
+        assertEquals(EyevueProtocol.CMD_RECEIVE_VOICE_ASSISTANT_STATE, opened.commandId)
+        assertEquals(true, EyevueProtocol.parseVoiceAssistantState(opened)?.isActive)
+
+        // The closing frame the glasses send when the session times out: same command, all zeros.
+        val closed = EyevueProtocol.parseDatagram(
+            byteArrayOf(
+                0xAC.toByte(), 0x55, 0x00, 0x0C, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x45,
+            ),
+        )
+        assertEquals(false, EyevueProtocol.parseVoiceAssistantState(closed)?.isActive)
+
+        // Unrelated commands and an empty payload are not a wake.
+        assertEquals(null, EyevueProtocol.parseVoiceAssistantState(EyevueFrame(EyevueProtocol.CMD_GET_BATTERY, byteArrayOf(0x01))))
+        assertEquals(null, EyevueProtocol.parseVoiceAssistantState(EyevueFrame(EyevueProtocol.CMD_RECEIVE_VOICE_ASSISTANT_STATE, byteArrayOf())))
+    }
+
+    @Test
     fun parsesInboundAc55FramesFromHardware() {
         // Real bytes captured from the glasses over AA14. Inbound frames use
         // AC55 (vendor SOF_BLE_APP), not the AB55 we send outbound.

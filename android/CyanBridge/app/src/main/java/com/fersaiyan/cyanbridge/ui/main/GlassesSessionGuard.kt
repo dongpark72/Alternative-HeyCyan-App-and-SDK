@@ -86,10 +86,15 @@ internal class GlassesSessionGuard(
         glassesTeardownScope.launch {
             delay(timeoutMs)
             if (GlassesSessionCoordinator.isBackgroundCommandActive(permit)) {
+                // A vendor callback that never arrives must not own the slot forever: one missing
+                // response used to block every later command, so an Eyevue AI photo failed with
+                // "Glasses are busy with another operation" until Bluetooth reconnected. Release
+                // is idempotent, so a late callback still releasing is harmless.
                 Log.w(
                     "GlassesSession",
-                    "Glasses command timed out; keeping the SDK response slot isolated until its response or Bluetooth reconnect",
+                    "Glasses command timed out; releasing the SDK response slot so later commands are not blocked",
                 )
+                GlassesSessionCoordinator.releaseBackgroundCommand(permit)
             }
         }
     }

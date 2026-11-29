@@ -39,7 +39,11 @@ object GlassesPhotoCapture {
 
     suspend fun <T> withCapture(device: DeviceClass, block: suspend (Lease) -> T): T = coroutineScope {
         val permit = GlassesSessionCoordinator.tryAcquireBackgroundCommand(device)
-            ?: error("Glasses are busy with another operation")
+            ?: error(
+                "Glasses are busy with another operation: " +
+                    (GlassesSessionCoordinator.currentSession()?.label ?: "another one-shot glasses command") +
+                    " still holds the camera",
+            )
         val lease = Lease(device, permit, currentCoroutineContext().job)
         try {
             synchronized(this@GlassesPhotoCapture) {

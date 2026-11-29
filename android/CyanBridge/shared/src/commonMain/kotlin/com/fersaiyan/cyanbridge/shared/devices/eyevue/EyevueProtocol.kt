@@ -17,6 +17,9 @@ data class EyevueVoiceAssistantStatus(
     val aiWakeWordEnabled: Boolean,
 )
 
+/** The glasses' own AI session state, pushed on [EyevueProtocol.CMD_RECEIVE_VOICE_ASSISTANT_STATE]. */
+data class EyevueVoiceAssistantState(val isActive: Boolean)
+
 /**
  * Eyevue smart glasses BLE protocol, as the vendor app uses it.
  *
@@ -65,6 +68,14 @@ object EyevueProtocol {
     const val CMD_START_VOICE_STREAM = 87
     const val CMD_GET_VOICE_ASSISTANT_STATUS = 113
     const val CMD_SET_VOICE_ASSISTANT_STATUS = 114
+
+    /**
+     * The glasses' own AI session opened or closed. Captured on a CY 03 (TK80171) when the wearer
+     * said "Hey Star": `AC-55-00-0C-45-00-00-00-00-00-01-00-00-00-00-00-46` opens at payload[5]=1 and
+     * `AC-55-00-0C-45-00-00-00-00-00-00-00-00-00-00-00-45` closes it. This firmware sends it instead
+     * of [CMD_RECEIVE_VOICE_DATA_START] (151) until the phone starts the audio stream.
+     */
+    const val CMD_RECEIVE_VOICE_ASSISTANT_STATE = 0x45
 
     const val CMD_RECEIVE_BATTERY = 83
     const val CMD_RECEIVE_WIFI_INFO = 37
@@ -289,6 +300,16 @@ object EyevueProtocol {
         fun readPart(offset: Int): String =
             frame.payload.copyOfRange(offset, offset + 4).filter { it.toInt() != 0 }.toByteArray().decodeToString()
         return EyevueCustomer(project = readPart(0), customer = readPart(4))
+    }
+
+    /**
+     * Reads the AI-session notification. Any set payload byte counts as active, so a firmware that
+     * moves the flag to another offset still registers as a wake; an all-zero payload closes it.
+     */
+    fun parseVoiceAssistantState(frame: EyevueFrame): EyevueVoiceAssistantState? {
+        if (frame.commandId != CMD_RECEIVE_VOICE_ASSISTANT_STATE) return null
+        if (frame.payload.isEmpty()) return null
+        return EyevueVoiceAssistantState(isActive = frame.payload.any { (it.toInt() and 0xFF) != 0 })
     }
 
     fun parseVoiceAssistantStatus(frame: EyevueFrame): EyevueVoiceAssistantStatus? {

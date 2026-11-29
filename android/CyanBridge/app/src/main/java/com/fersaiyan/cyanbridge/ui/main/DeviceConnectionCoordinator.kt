@@ -286,7 +286,10 @@ internal class DeviceConnectionCoordinator(
             connectionHost.startBatteryPolling()
         } else {
             connectionHost.stopBatteryPolling()
-            updateBatteryText(null)
+            // Keep the level the family last reported. This gating re-runs on every connection
+            // status event, and blanking it here made Eyevue show `--%` right after its battery
+            // reply had been mirrored (the reply itself only arrives per request).
+            updateBatteryText(if (showBattery) device.currentBatteryPercent() else null)
             battery?.refreshAfterSelection()
         }
 

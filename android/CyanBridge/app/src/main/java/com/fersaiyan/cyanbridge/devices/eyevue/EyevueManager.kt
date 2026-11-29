@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.fersaiyan.cyanbridge.glasses.GlassesPhotoCapture
 import com.fersaiyan.cyanbridge.glasses.GlassesPhotoTransferException
+import com.fersaiyan.cyanbridge.glasses.GlassesSessionCoordinator
 import com.fersaiyan.cyanbridge.glasses.NativeGlassesPhotoCapture
 import com.fersaiyan.cyanbridge.shared.devices.DeviceClass
 import com.fersaiyan.cyanbridge.shared.devices.eyevue.EyevueFrame
@@ -114,8 +115,8 @@ class EyevueManager private constructor(context: Context) {
             EyevueProtocol.CMD_RECEIVE_VOICE_DATA,
             EyevueProtocol.CMD_RECEIVE_VOICE_DATA_START,
             EyevueProtocol.CMD_RECEIVE_VOICE_DATA_END,
+            EyevueProtocol.CMD_RECEIVE_VOICE_ASSISTANT_STATE,
             EyevueProtocol.CMD_RECEIVE_PHOTO_DATA,
-            69,
         )
 
         @Volatile
@@ -165,6 +166,10 @@ class EyevueManager private constructor(context: Context) {
     val wakeWordEvents: SharedFlow<Unit> = _wakeWordEvents.asSharedFlow()
     private val rcspMutex = Mutex()
 
+    /** Rising edge of the glasses' own AI session (0x45), so one wake raises one event. */
+    @Volatile
+    private var glassesAiSessionActive = false
+
     /** The RCSP target info read last on this connection (firmware version). */
     @Volatile var rcspInfo: RcspTargetInfo? = null
         private set
@@ -194,6 +199,10 @@ class EyevueManager private constructor(context: Context) {
             client.state.collect { gattState ->
                 if (gattState == EyevueGattState.DISCONNECTED || gattState == EyevueGattState.ERROR) {
                     GlassesPhotoCapture.invalidate(DeviceClass.EYEVUE)
+                    // The link loss invalidates any one-shot Eyevue permit too; otherwise a command
+                    // whose vendor callback never arrived kept the slot and blocked AI photos.
+                    GlassesSessionCoordinator.clearBackgroundCommands(DeviceClass.EYEVUE)
+                    glassesAiSessionActive = false
                 }
                 val current = _state.value
                 val label = when (gattState) {
@@ -213,22 +222,39 @@ class EyevueManager private constructor(context: Context) {
         }
     }
 
-    fun connect(address: String, deviceName: String? = null) {
+    fun connect(address: String, deviceName: String? = null, force: Boolean = false) {
         val normalized = address.trim()
         if (normalized.isBlank()) {
             updateError("No Eyevue Bluetooth address was selected")
             return
         }
+        val previous = _state.value
+        // A live link to the same unit is kept: the auto-pair loop calls connect() each time it
+        // sees the glasses, and rebuilding the state here wiped the battery/storage the dashboard
+        // was showing and re-sent the whole startup burst. The user's own "Reconnect" button
+        // passes force = true to rebuild a link it considers stuck.
+        if (!force && client.isConnected() && normalized.equals(previous.deviceAddress, ignoreCase = true)) {
+            if (deviceName != null && deviceName != previous.deviceName) {
+                _state.value = previous.copy(deviceName = deviceName)
+            }
+            send(EyevueProtocol.buildGetBatteryPacket(), "get battery")
+            return
+        }
         connectJob?.cancel()
         GlassesPhotoCapture.invalidate(DeviceClass.EYEVUE)
         // The GATT client keeps an open link as is: drop it first when other glasses were chosen.
-        val previous = _state.value.deviceAddress
-        if (previous != null && !previous.equals(normalized, ignoreCase = true)) client.disconnect()
+        val sameUnit = previous.deviceAddress != null &&
+            previous.deviceAddress.equals(normalized, ignoreCase = true)
+        if (previous.deviceAddress != null && !sameUnit) client.disconnect()
         _state.value = EyevueState(
             connectionLabel = "Connecting to Eyevue",
             protocolState = EyevueGattState.CONNECTING.name,
             deviceAddress = normalized,
             deviceName = deviceName,
+            // A reconnect of the same unit keeps the last readings until the burst refreshes them,
+            // so the dashboard does not fall back to `--` for the seconds a link takes to settle.
+            batteryPercent = if (sameUnit) previous.batteryPercent else null,
+            storageCount = if (sameUnit) previous.storageCount else null,
         )
         connectJob = scope.launch {
             val result = client.connect(normalized)
@@ -261,6 +287,7 @@ class EyevueManager private constructor(context: Context) {
 
     fun disconnect() {
         GlassesPhotoCapture.invalidate(DeviceClass.EYEVUE)
+        GlassesSessionCoordinator.clearBackgroundCommands(DeviceClass.EYEVUE)
         connectJob?.cancel()
         connectJob = null
         client.disconnect()
@@ -684,6 +711,23 @@ class EyevueManager private constructor(context: Context) {
                 Log.i(TAG, "Eyevue AI wake word started a voice stream")
                 _wakeWordEvents.tryEmit(Unit)
             }
+
+            EyevueProtocol.CMD_RECEIVE_VOICE_ASSISTANT_STATE ->
+                EyevueProtocol.parseVoiceAssistantState(frame)?.let { aiState ->
+                    val wasActive = glassesAiSessionActive
+                    glassesAiSessionActive = aiState.isActive
+                    Log.i(
+                        TAG,
+                        "Eyevue AI session active=${aiState.isActive} hex=${hexOf(frame.payload)}",
+                    )
+                    // CY 03 reports "Hey Star" here instead of opening a voice stream itself, so the
+                    // rising edge is the wake event; it must not fire again for the repeat frames
+                    // the glasses send while the session stays open.
+                    if (aiState.isActive && !wasActive && client.voiceListener == null) {
+                        Log.i(TAG, "Eyevue AI wake word (0x45) — routing to the assistant")
+                        _wakeWordEvents.tryEmit(Unit)
+                    }
+                }
             EyevueProtocol.CMD_GET_MEDIA_COUNT,
             EyevueProtocol.CMD_RECEIVE_THUMBNAIL_COUNT,
             -> parseU16(frame.payload)?.let { count ->

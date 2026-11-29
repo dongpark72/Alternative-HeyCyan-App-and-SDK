@@ -388,10 +388,20 @@ internal class GlassesQuestions private constructor(context: Context) : Question
 
     /** Tells HeyCyan glasses to stop their own AI audio before the app answers. */
     fun stopGlassesAiAudio(source: String) {
-        if (DeviceProfileStore.selectedClass(appContext) == DeviceClass.META_RAYBAN) {
+        val selectedClass = DeviceProfileStore.selectedClass(appContext)
+        if (selectedClass == DeviceClass.META_RAYBAN) {
             // Meta audio is managed by DAT/Android audio routing; never send Oudmon
             // command bytes to a Meta wearable.
             Log.d("AIHijack", "Skipping HeyCyan AI-audio stop for Meta ($source)")
+            return
+        }
+        if (selectedClass == DeviceClass.EYEVUE) {
+            // Eyevue is driven over its own AA12/AA13 GATT link, not the Oudmon vendor SDK: a
+            // LargeDataHandler command there never answers, and the permit it held then blocked
+            // every later AI photo ("Glasses are busy with another operation"). The native 0x56
+            // command closes the glasses' own AI stream on the link the app actually owns.
+            Log.d("AIHijack", "Stopping Eyevue AI audio over the native link ($source)")
+            EyevueManager.getInstance(appContext).stopVoiceRecognition()
             return
         }
         if (guard.isGlassesCommandBlocked(source)) return

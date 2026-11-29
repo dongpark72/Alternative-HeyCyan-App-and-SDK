@@ -44,7 +44,7 @@ internal class EyevueGlasses(private val context: GlassesDeviceContext) : Androi
         override fun reconnect() {
             AutoPairManager.setAutoReconnectSuppressed(false, reason = "user_reconnect_button")
             DeviceProfileStore.loadLastSelected(activity)?.let { profile ->
-                manager.connect(profile.macAddress, profile.advertisedName)
+                manager.connect(profile.macAddress, profile.advertisedName, force = true)
             } ?: activity.startActivity(AppRoute.DEVICE_BIND.intent(activity))
         }
 
@@ -171,6 +171,8 @@ internal class EyevueGlasses(private val context: GlassesDeviceContext) : Androi
         }
         context.connection.updateDeviceClassText()
     }
+
+    override fun currentBatteryPercent(): Int? = manager.state.value.batteryPercent
 
     override fun onSelectedForDashboard() {
         context.managers.getOrCreateEyevueLivePreviewManager()
