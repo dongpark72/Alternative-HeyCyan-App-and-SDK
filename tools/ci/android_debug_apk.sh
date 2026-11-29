@@ -62,7 +62,8 @@ if [[ -n "$APKSIGNER" ]]; then
   echo "== APK signer"
   "$APKSIGNER" verify --print-certs "$apk" | sed -n '1,4p'
   expected="d151e276f954c4da58ada824099af0367e1ae63dca018d2dfc39245e61fbf51f"
-  if ! "$APKSIGNER" verify --print-certs "$apk" | grep -qi "$expected"; then
+  certs="$("$APKSIGNER" verify --print-certs "$apk" | tr -d ':' | tr 'A-Z' 'a-z')"
+  if [[ "$certs" != *"$expected"* ]]; then
     echo "The debug APK is not signed with tools/ci/debug.keystore (expected SHA-256 $expected)" >&2
     exit 1
   fi

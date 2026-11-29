@@ -228,30 +228,6 @@ class EyevueGattClient(
             }
         }
 
-        /**
-         * The negotiated connection parameters. The vendor app runs the AI-photo link at a 15 ms
-         * interval; a balanced or idle interval delivers the 508-byte photo chunks many times
-         * slower, and the glasses close the AI session before the image is through.
-         */
-        override fun onConnectionUpdated(
-            callbackGatt: BluetoothGatt,
-            interval: Int,
-            latency: Int,
-            timeout: Int,
-            status: Int,
-        ) {
-            if (callbackGatt !== gatt) return
-            Log.i(
-                TAG,
-                "Eyevue connection updated interval=%.2f ms latency=%d timeout=%d ms status=%d".format(
-                    interval * 1.25,
-                    latency,
-                    timeout * 10,
-                    status,
-                ),
-            )
-        }
-
         override fun onCharacteristicWrite(
             callbackGatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,

@@ -147,6 +147,9 @@ class EyevueManager private constructor(context: Context) {
     private var aa15PacketCount = 0
     private var aa15LastSummary = "none"
     private var photoShutterSummary = "not requested"
+    /** Arrival time of the previous AA15 packet, so a log shows the chunk rate the link allows. */
+    @Volatile
+    private var lastPhotoPacketAt = 0L
 
     private val photoCapture = NativeGlassesPhotoCapture(
         device = DeviceClass.EYEVUE,
@@ -184,6 +187,9 @@ class EyevueManager private constructor(context: Context) {
                 aa15PacketCount++
                 aa15LastSummary = "cmd=0x%02X len=%d".format(commandId, packet.size)
             }
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val sinceLastMs = if (lastPhotoPacketAt == 0L) 0L else nowMs - lastPhotoPacketAt
+            lastPhotoPacketAt = nowMs
             when (commandId) {
                 EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_START -> Log.d(
                     TAG,
@@ -202,7 +208,17 @@ class EyevueManager private constructor(context: Context) {
                     } else {
                         -1
                     }
-                    Log.d(TAG, "Eyevue AA15 chunk len=%d offset=%d assembled=%d".format(packet.size, offset, client.photoStreamAssembledBytes()))
+                    // dt is how fast the link delivers chunks: ~15-30 ms with the vendor app's
+                    // high-priority connection, ~350 ms when the link idles.
+                    Log.d(
+                        TAG,
+                        "Eyevue AA15 chunk len=%d offset=%d assembled=%d dt=%dms".format(
+                            packet.size,
+                            offset,
+                            client.photoStreamAssembledBytes(),
+                            sinceLastMs,
+                        ),
+                    )
                 }
                 EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_END -> Log.i(
                     TAG,
