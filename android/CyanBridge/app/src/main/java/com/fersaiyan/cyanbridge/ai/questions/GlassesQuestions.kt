@@ -23,6 +23,7 @@ import com.fersaiyan.cyanbridge.bridge.core.DisplayCommand
 import com.fersaiyan.cyanbridge.bridge.core.GlassesBridge
 import com.fersaiyan.cyanbridge.devices.DeviceProfileStore
 import com.fersaiyan.cyanbridge.devices.eyevue.EyevueManager
+import com.fersaiyan.cyanbridge.glasses.GlassesPhotoCapture
 import com.fersaiyan.cyanbridge.glasses.GlassesSessionCoordinator
 import com.fersaiyan.cyanbridge.localmodels.provider.LocalModelsProvider
 import com.fersaiyan.cyanbridge.localmodels.session.LocalModelLoadAnnouncer
@@ -304,7 +305,9 @@ internal class GlassesQuestions private constructor(context: Context) : Question
         )
         runOnUiThread {
             if (source == "eyevue") {
-                EyevueManager.getInstance(appContext).stopVoiceRecognition()
+                // Never close the glasses' AI session while an AI photo is streaming: the 0x56 write
+                // is what cut the transfer in the 2026-11-30 field log.
+                if (!eyevuePhotoCaptureActive()) EyevueManager.getInstance(appContext).stopVoiceRecognition()
             } else if (source == "tunebuds") {
                 // The phone answers; close the AI chat the glasses opened on their wake word.
                 com.fersaiyan.cyanbridge.devices.tunebuds.TuneBudsManager.getInstance(appContext).closeAiChat()
@@ -400,6 +403,10 @@ internal class GlassesQuestions private constructor(context: Context) : Question
             // LargeDataHandler command there never answers, and the permit it held then blocked
             // every later AI photo ("Glasses are busy with another operation"). The native 0x56
             // command closes the glasses' own AI stream on the link the app actually owns.
+            if (eyevuePhotoCaptureActive()) {
+                Log.i("AIHijack", "Keeping the Eyevue AI session open: a photo capture is streaming ($source)")
+                return
+            }
             Log.d("AIHijack", "Stopping Eyevue AI audio over the native link ($source)")
             EyevueManager.getInstance(appContext).stopVoiceRecognition()
             return
@@ -416,6 +423,11 @@ internal class GlassesQuestions private constructor(context: Context) : Question
             Log.e("AIHijack", "Failed to stop glasses AI audio for $source", e)
         }
     }
+
+    /** True while an AI photo is streaming from the Eyevue link (the glasses' AI session is in use). */
+    private fun eyevuePhotoCaptureActive(): Boolean =
+        DeviceProfileStore.selectedClass(appContext) == DeviceClass.EYEVUE &&
+            GlassesPhotoCapture.isCapturing(DeviceClass.EYEVUE)
 
     fun cancelLocalStreamingSpeech(reason: String) {
         val streaming = speaker.streaming

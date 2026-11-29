@@ -53,3 +53,11 @@ aapt2="$(find "$SDK/build-tools" -maxdepth 2 -name aapt2 -type f | sort | tail -
 if [[ -n "$aapt2" ]]; then
   "$aapt2" dump badging "$apk" | sed -n '1,4p' || true
 fi
+
+# The debug APK is signed with the fixed tools/ci/debug.keystore so every field-test build has the
+# same certificate and `adb install -r` upgrades in place. Print the signer so a run shows it.
+APKSIGNER="$(find "$SDK/build-tools" -maxdepth 2 -name apksigner -type f | sort | tail -1)"
+if [[ -n "$APKSIGNER" ]]; then
+  echo "== APK signer"
+  "$APKSIGNER" verify --print-certs "$apk" | sed -n '1,4p' || true
+fi

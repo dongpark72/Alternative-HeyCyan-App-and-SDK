@@ -79,6 +79,9 @@ class EyevueManager private constructor(context: Context) {
          * unit drops commands that arrive back-to-back, which left its battery/storage at `--`.
          */
         private const val STARTUP_COMMAND_GAP_MS = 200L
+        /** AI-photo tries per request (the glasses sometimes cut a slow transfer). */
+        private const val AI_PHOTO_ATTEMPTS = 2
+        private const val AI_PHOTO_RETRY_DELAY_MS = 400L
         /** How many recent AA14 command ids to keep for field diagnostics. */
         private const val DIAGNOSTIC_FRAME_HISTORY = 12
         /** Command ids this app already handles, so a field log flags only the unknown ones. */
@@ -181,14 +184,37 @@ class EyevueManager private constructor(context: Context) {
                 aa15PacketCount++
                 aa15LastSummary = "cmd=0x%02X len=%d".format(commandId, packet.size)
             }
-            Log.d(TAG, "Eyevue AA15 packet cmd=0x%02X len=%d hex=%s".format(commandId, packet.size, hexOf(packet)))
-            if (commandId == EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_START ||
-                commandId == EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_END
-            ) {
-                Log.i(TAG, "Eyevue AA15 photo stream cmd=0x%02X len=%d".format(commandId, packet.size))
+            when (commandId) {
+                EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_START -> Log.d(
+                    TAG,
+                    "Eyevue AA15 stream start len=%d declared=%d hex=%s".format(
+                        packet.size,
+                        client.photoStreamDeclaredBytes(),
+                        hexOf(packet, maxBytes = packet.size),
+                    ),
+                )
+                EyevueProtocol.CMD_RECEIVE_PHOTO_DATA -> {
+                    // One compact line per chunk: the full hex of every 508-byte packet used to make
+                    // the log unreadable and slowed the BLE callback thread during a transfer.
+                    val offset = if (packet.size >= 9) {
+                        ((packet[5].toInt() and 0xFF) shl 24) or ((packet[6].toInt() and 0xFF) shl 16) or
+                            ((packet[7].toInt() and 0xFF) shl 8) or (packet[8].toInt() and 0xFF)
+                    } else {
+                        -1
+                    }
+                    Log.d(TAG, "Eyevue AA15 chunk len=%d offset=%d assembled=%d".format(packet.size, offset, client.photoStreamAssembledBytes()))
+                }
+                EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_END -> Log.i(
+                    TAG,
+                    "Eyevue AA15 photo stream end len=%d assembled=%d".format(
+                        packet.size,
+                        client.photoStreamAssembledBytes(),
+                    ),
+                )
+                else -> Log.d(TAG, "Eyevue AA15 packet cmd=0x%02X len=%d hex=%s".format(commandId, packet.size, hexOf(packet)))
             }
             photoCapture.onPacket()
-            if (packet.size > 4 && (packet[4].toInt() and 255) == EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_START) {
+            if (commandId == EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_START) {
                 GeminiLiveImageButtonRouter.nativePhotoReceiver(DeviceClass.EYEVUE)?.let { receiver ->
                     photoCapture.onManualStreamStart(12_000, receiver)
                 }
@@ -314,16 +340,31 @@ class EyevueManager private constructor(context: Context) {
     )
 
     suspend fun capturePhotoForAi(timeoutMs: Long = 12_000L): ByteArray {
-        resetPhotoDiagnostics()
-        return try {
-            photoCapture.capture(timeoutMs)
-        } catch (error: GlassesPhotoTransferException) {
-            // The UI shows one generic sentence; keep what actually arrived on the link in the log
-            // and in the exception so a field test says which packet was missing.
-            val detail = photoDiagnostics()
-            Log.w(TAG, "Eyevue AI photo failed: ${error.message} | ${detail}")
-            throw GlassesPhotoTransferException("${error.message} [$detail]", error)
+        var lastError: GlassesPhotoTransferException? = null
+        // Two tries: a CY 03 drops the AI stream when the link is slow (the AI session closes
+        // before the last chunks), and a second shutter on the now-idle link often gets through.
+        repeat(AI_PHOTO_ATTEMPTS) { attempt ->
+            resetPhotoDiagnostics()
+            // Re-assert the vendor's fast connection every time: Android returns the link to balanced
+            // parameters when the app idles, which is what made the chunks arrive 350 ms apart.
+            client.requestHighPriority()
+            try {
+                // The retry gets a shorter deadline: the user is waiting on a photo, and a second
+                // attempt on the same link rarely needs the full window.
+                return photoCapture.capture(if (attempt == 0) timeoutMs else minOf(timeoutMs, 8_000L))
+            } catch (error: GlassesPhotoTransferException) {
+                lastError = error
+                // The UI shows one generic sentence; keep what actually arrived on the link in the log
+                // and in the exception so a field test says which packet was missing.
+                val detail = photoDiagnostics()
+                Log.w(TAG, "Eyevue AI photo attempt ${attempt + 1} failed: ${error.message} | ${detail}")
+                if (attempt == AI_PHOTO_ATTEMPTS - 1 || !client.isConnected()) {
+                    throw GlassesPhotoTransferException("${error.message} [$detail]", error)
+                }
+                delay(AI_PHOTO_RETRY_DELAY_MS)
+            }
         }
+        throw lastError ?: GlassesPhotoTransferException("EYEVUE photo capture failed")
     }
 
     fun stopVoiceRecognition() = send(
@@ -723,7 +764,17 @@ class EyevueManager private constructor(context: Context) {
                     // CY 03 reports "Hey Star" here instead of opening a voice stream itself, so the
                     // rising edge is the wake event; it must not fire again for the repeat frames
                     // the glasses send while the session stays open.
-                    if (aiState.isActive && !wasActive && client.voiceListener == null) {
+                    //
+                    // The same frame is also the acknowledgement of `take AI photo` (it arrives right
+                    // after the shutter). Treating that one as a wake started a voice query, whose
+                    // "stop glasses AI audio" wrote 0x56 and cut the photo transfer at ~5 KB, so a
+                    // capture in progress owns the frame instead.
+                    if (!aiState.isActive || wasActive || client.voiceListener != null) {
+                        return@let
+                    }
+                    if (GlassesPhotoCapture.isCapturing(DeviceClass.EYEVUE)) {
+                        Log.i(TAG, "Eyevue AI session opened by the photo shutter — not a wake")
+                    } else {
                         Log.i(TAG, "Eyevue AI wake word (0x45) — routing to the assistant")
                         _wakeWordEvents.tryEmit(Unit)
                     }

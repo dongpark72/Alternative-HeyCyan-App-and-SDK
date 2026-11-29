@@ -403,47 +403,74 @@ class EyevueFrameDecoder {
     }
 }
 
-/** Reassembles the AA15 photo stream used by the vendor's AI-photo path. */
+/**
+ * Reassembles the AA15 photo stream used by the vendor's AI-photo path.
+ *
+ * Wire layout of every AA15 packet (the header is byte-swapped against the AA14 datagram):
+ * `52 58 len_hi len_lo cmd payload... crc 58 52`. The `0x97` start packet carries a four-byte
+ * address plus the image size, each `0x98` chunk carries a four-byte chunk address followed by image
+ * bytes (496 per packet on a CY 03), and `0x99` closes the stream.
+ *
+ * A CY 03 does not always send the `0x97` header: the 2026-11-30 field log shows two streams that
+ * began with a `0x98` chunk at address 0 (the vendor `Star Glasses` app always gets the header).
+ * Such a stream still assembles here, and a chunk whose bytes already end with the JPEG EOI marker
+ * completes the image even when the closing `0x99` packet never arrives.
+ */
 class EyevuePhotoAssembler(private val maxImageBytes: Int = GlassesPhotoLimits.MAX_IMAGE_BYTES) {
     private val lock = SynchronizedObject()
     private val chunks = mutableListOf<ByteArray>()
     private var size = 0
     private var receiving = false
 
+    /** Image size the glasses announced in `0x97` (0 when the stream started without one). */
+    private var declaredSize = 0
+
+    /** Total bytes received so far in the current stream (0 when idle). */
+    val assembledBytes: Int
+        get() = synchronized(lock) { size }
+
+    /** Image size the glasses announced for the running stream, or 0 when it sent no header. */
+    val declaredImageBytes: Int
+        get() = synchronized(lock) { declaredSize }
+
     fun append(packet: ByteArray): ByteArray? {
         return synchronized(lock) {
             if (packet.size < 8) return null
-            val payloadEnd = packet.size - 3
+            val payloadEnd = packet.size - TRAILER_BYTES
             when (packet[4].toInt() and 0xFF) {
                 EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_START -> {
                     clear()
                     receiving = true
+                    declaredSize = declaredImageSize(packet, payloadEnd)
                     null
                 }
                 EyevueProtocol.CMD_RECEIVE_PHOTO_DATA -> {
+                    if (payloadEnd <= IMAGE_START) return null
                     // Each photo-data payload starts with a four-byte chunk address.
-                    val imageStart = 9
-                    if (receiving && payloadEnd > imageStart) {
-                        if (size + payloadEnd - imageStart > maxImageBytes) {
-                            reset()
-                            return null
-                        }
-                        chunks += packet.copyOfRange(imageStart, payloadEnd)
-                        size += payloadEnd - imageStart
+                    val chunkStart = chunkAddress(packet)
+                    if (!receiving) {
+                        // No 0x97 header: the first chunk (address 0) opens the image itself.
+                        if (chunkStart != 0) return null
+                        clear()
+                        receiving = true
+                        declaredSize = 0
+                    } else if (chunkStart == 0) {
+                        // A new image began without a header packet; keep only the new one.
+                        clear()
                     }
-                    null
+                    val length = payloadEnd - IMAGE_START
+                    if (size + length > maxImageBytes) {
+                        reset()
+                        return null
+                    }
+                    chunks += packet.copyOfRange(IMAGE_START, payloadEnd)
+                    size += length
+                    // The glasses sometimes close the image without sending 0x99.
+                    completeIfJpegEnds()
                 }
                 EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_END -> {
                     if (!receiving) return null
-                    receiving = false
-                    val image = ByteArray(size)
-                    var offset = 0
-                    chunks.forEach { chunk ->
-                        chunk.copyInto(image, offset)
-                        offset += chunk.size
-                    }
-                    clear()
-                    image.takeIf { it.isNotEmpty() }
+                    complete()
                 }
                 else -> null
             }
@@ -457,8 +484,68 @@ class EyevuePhotoAssembler(private val maxImageBytes: Int = GlassesPhotoLimits.M
         }
     }
 
+    private fun completeIfJpegEnds(): ByteArray? {
+        val last = chunks.lastOrNull() ?: return null
+        // The glasses can close the image without a 0x99 packet, and the chunk that holds the EOI
+        // marker may be followed by a few padding bytes. Only the chunk tail is inspected, so an
+        // embedded thumbnail's EOI deep inside the data never ends the image.
+        val limit = maxOf(1, last.size - JPEG_END_TAIL_BYTES)
+        for (index in last.size - 1 downTo limit) {
+            if (last[index - 1] == 0xFF.toByte() && last[index] == 0xD9.toByte()) return complete()
+        }
+        return null
+    }
+
+    private fun complete(): ByteArray? {
+        receiving = false
+        val image = ByteArray(size)
+        var offset = 0
+        chunks.forEach { chunk ->
+            chunk.copyInto(image, offset)
+            offset += chunk.size
+        }
+        clear()
+        val trimmed = trimToJpegEnd(image)
+        return trimmed.takeIf { it.isNotEmpty() }
+    }
+
+    /** The last EOI marker is the real end; anything after it is chunk padding. */
+    private fun trimToJpegEnd(image: ByteArray): ByteArray {
+        if (image.size < 2) return image
+        for (index in image.size - 1 downTo 1) {
+            if (image[index - 1] == 0xFF.toByte() && image[index] == 0xD9.toByte()) {
+                return image.copyOfRange(0, index + 1)
+            }
+        }
+        return image
+    }
+
+    private fun declaredImageSize(packet: ByteArray, payloadEnd: Int): Int {
+        // 0x97 payload: four-byte address, two-byte image size, one flag byte.
+        if (payloadEnd < IMAGE_START) return 0
+        return ((packet[IMAGE_START - 2].toInt() and 0xFF) shl 8) or (packet[IMAGE_START - 1].toInt() and 0xFF)
+    }
+
+    private fun chunkAddress(packet: ByteArray): Int =
+        ((packet[5].toInt() and 0xFF) shl 24) or
+            ((packet[6].toInt() and 0xFF) shl 16) or
+            ((packet[7].toInt() and 0xFF) shl 8) or
+            (packet[8].toInt() and 0xFF)
+
     private fun clear() {
         chunks.clear()
         size = 0
+        declaredSize = 0
+    }
+
+    private companion object {
+        /** `52 58 len len cmd` plus the four-byte chunk address in front of the image bytes. */
+        const val IMAGE_START = 9
+
+        /** CRC byte plus the `58 52` trailer. */
+        const val TRAILER_BYTES = 3
+
+        /** How far back from a chunk's end the JPEG EOI marker may sit (padding tolerance). */
+        const val JPEG_END_TAIL_BYTES = 8
     }
 }

@@ -228,6 +228,30 @@ class EyevueGattClient(
             }
         }
 
+        /**
+         * The negotiated connection parameters. The vendor app runs the AI-photo link at a 15 ms
+         * interval; a balanced or idle interval delivers the 508-byte photo chunks many times
+         * slower, and the glasses close the AI session before the image is through.
+         */
+        override fun onConnectionUpdated(
+            callbackGatt: BluetoothGatt,
+            interval: Int,
+            latency: Int,
+            timeout: Int,
+            status: Int,
+        ) {
+            if (callbackGatt !== gatt) return
+            Log.i(
+                TAG,
+                "Eyevue connection updated interval=%.2f ms latency=%d timeout=%d ms status=%d".format(
+                    interval * 1.25,
+                    latency,
+                    timeout * 10,
+                    status,
+                ),
+            )
+        }
+
         override fun onCharacteristicWrite(
             callbackGatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
@@ -369,6 +393,11 @@ class EyevueGattClient(
                     enableNotifications(connectedGatt, photoNotify, "AA15")
                     commandWrite.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                     delay(GATT_SETUP_GAP_MS)
+                    // Mirror the vendor app's high-priority connection (its HCI LE Connection Update
+                    // asked for a 15 ms interval on this link). Without it the photo chunks arrive at
+                    // the idle interval and a ~12 KB AI photo never finishes inside the glasses' AI
+                    // session, which is exactly what the 2026-11-30 field log shows.
+                    requestHighPriority()
                 }
                 _state.value = EyevueGattState.CONNECTED
             }
@@ -478,6 +507,25 @@ class EyevueGattClient(
     }
 
     fun isConnected(): Boolean = _state.value == EyevueGattState.CONNECTED
+
+    /** Bytes the running AA15 stream announced in its `0x97` header (0 when it sent none). */
+    fun photoStreamDeclaredBytes(): Int = photoAssembler.declaredImageBytes
+
+    /** Image bytes reassembled so far in the running AA15 stream. */
+    fun photoStreamAssembledBytes(): Int = photoAssembler.assembledBytes
+
+    /**
+     * Asks the controller for the vendor app's fast connection parameters (11.25-15 ms interval).
+     * Safe to call repeatedly; Android re-applies the request on the live link.
+     */
+    @SuppressLint("MissingPermission")
+    fun requestHighPriority() {
+        val current = gatt ?: return
+        val requested = runCatching {
+            current.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+        }.getOrDefault(false)
+        Log.i(TAG, "Eyevue connection priority HIGH requested=$requested")
+    }
 
     @SuppressLint("MissingPermission")
     private fun closeGatt() {

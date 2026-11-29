@@ -223,14 +223,24 @@ class EyevueProtocolTest {
     fun photoAssemblerRemovesChunkAddressAndJoinsImageBytes() {
         val assembler = EyevuePhotoAssembler()
         assembler.append(photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_START))
-        assembler.append(photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA, byteArrayOf(0, 0, 0, 1, 0xFF.toByte(), 0xD8.toByte())))
-        assembler.append(photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA, byteArrayOf(0, 0, 0, 2, 0xFF.toByte(), 0xD9.toByte())))
-
-        val image = assembler.append(photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_END))
-
+        assertEquals(null, assembler.append(photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA, byteArrayOf(0, 0, 0, 1, 0xFF.toByte(), 0xD8.toByte()))))
+        // The chunk that carries the JPEG EOI marker completes the image even before 0x99 arrives.
         assertContentEquals(
             byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()),
-            image,
+            assembler
+                .append(photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA, byteArrayOf(0, 0, 0, 2, 0xFF.toByte(), 0xD9.toByte()))),
+        )
+        assertEquals(null, assembler.append(photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_END)))
+    }
+
+    @Test
+    fun photoAssemblerStillCompletesOnEndPacket() {
+        val assembler = EyevuePhotoAssembler()
+        assembler.append(photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_START))
+        assembler.append(photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA, byteArrayOf(0, 0, 0, 0, 0xFF.toByte(), 0xD8.toByte(), 7)))
+        assertContentEquals(
+            byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 7),
+            assembler.append(photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_END)),
         )
     }
 
@@ -261,24 +271,66 @@ class EyevueProtocolTest {
     private fun photoPacket(commandId: Int, payload: ByteArray = byteArrayOf()): ByteArray =
         byteArrayOf(0xAB.toByte(), 0x55, 0, 0, commandId.toByte()) + payload + byteArrayOf(0, 0, 0)
 
+    /** An AA15 photo chunk as the glasses send it: header, four-byte address, image bytes, trailer. */
+    private fun photoChunk(address: Int, payload: ByteArray): ByteArray =
+        byteArrayOf(0x52, 0x58, 0, 0, EyevueProtocol.CMD_RECEIVE_PHOTO_DATA.toByte()) +
+            byteArrayOf(
+                (address shr 24).toByte(),
+                (address shr 16).toByte(),
+                (address shr 8).toByte(),
+                address.toByte(),
+            ) + payload + byteArrayOf(0, 0x58, 0x52)
+
+    @Test
+    fun photoStreamHeaderAnnouncesImageSize() {
+        // Real CY 03 start packet: 52-58-00-07-97-00-00-27-28-02-E8-58-52 = 10,024-byte image.
+        val start = byteArrayOf(
+            0x52, 0x58, 0, 7, 0x97.toByte(), 0, 0, 0x27, 0x28, 2, 0xE8.toByte(), 0x58, 0x52,
+        )
+        val assembler = EyevuePhotoAssembler()
+        assertEquals(null, assembler.append(start))
+        assertEquals(10024, assembler.declaredImageBytes)
+    }
+
+    @Test
+    fun photoStreamWithoutHeaderAssemblesAndEndsOnJpegEoi() {
+        val assembler = EyevuePhotoAssembler()
+        // Two 2026-11-30 field streams began with a 0x98 chunk at address 0 and no 0x97 header.
+        assertEquals(null, assembler.append(photoChunk(0, byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2))))
+        assertEquals(null, assembler.append(photoChunk(496, byteArrayOf(3, 4, 5, 6))))
+        // The last chunk ends with the JPEG EOI marker, so the image completes without a 0x99 packet.
+        val image = assembler.append(photoChunk(992, byteArrayOf(0xFF.toByte(), 0xD9.toByte(), 0, 0)))
+        assertContentEquals(
+            byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 3, 4, 5, 6, 0xFF.toByte(), 0xD9.toByte()),
+            image,
+        )
+        // A chunk whose address is not 0 cannot open a stream on its own.
+        assertEquals(null, assembler.append(photoChunk(496, byteArrayOf(9, 9))))
+    }
+
     @Test
     fun photoOverflowAndCancelledStreamsRequireFreshStart() {
         val assembler = EyevuePhotoAssembler(maxImageBytes = 4)
         val start = photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_START)
-        val data = photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA, byteArrayOf(0, 0, 0, 0, 1, 2, 3))
+        val first = photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA, byteArrayOf(0, 0, 0, 0, 1, 2, 3))
+        val second = photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA, byteArrayOf(0, 0, 3, 0, 4, 5, 6))
         val end = photoPacket(EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_END)
-        assertEquals(null, assembler.append(data))
+        // A headerless first chunk at address 0 opens the image by itself.
+        assertEquals(null, assembler.append(first))
+        assertContentEquals(byteArrayOf(1, 2, 3), assembler.append(end))
+        // A chunk whose address is not 0 cannot open a stream.
+        assertEquals(null, assembler.append(second))
         assertEquals(null, assembler.append(end))
         assembler.append(start)
-        assembler.append(data)
-        assembler.append(data) // Overflow drops the entire image.
+        assembler.append(first)
+        assembler.append(second) // Overflow drops the entire image.
         assertEquals(null, assembler.append(end))
         assembler.append(start)
-        assembler.append(data)
+        assembler.append(first)
         assembler.reset()
         assertEquals(null, assembler.append(end))
         assembler.append(start)
-        assembler.append(data)
+        assembler.append(first)
         assertContentEquals(byteArrayOf(1, 2, 3), assembler.append(end))
     }
 }
