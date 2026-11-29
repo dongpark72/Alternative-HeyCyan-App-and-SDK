@@ -6,11 +6,6 @@ on:
     branches:
       - main
       - 'cy03/**'
-    paths:
-      - .github/workflows/android-debug-apk.yml
-      - android/**
-      - heycyan-core/**
-      - .gitmodules
 
 permissions:
   contents: read
@@ -34,37 +29,14 @@ jobs:
           lfs: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install platform, NDK, and CMake
+      - name: Build debug APK
         shell: bash
-        run: |
-          set -euo pipefail
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager --install "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1"
-          sdkmanager --list_installed | sed -n '1,40p'
-
-      - name: Run shared protocol tests
-        working-directory: android/CyanBridge
-        run: ./gradlew --no-daemon --stacktrace :shared:portabilityTest
-
-      - name: Assemble debug APK
-        working-directory: android/CyanBridge
-        run: ./gradlew --no-daemon --stacktrace :app:assembleDebug
-
-      - name: Show APK summary
-        shell: bash
-        run: |
-          set -euo pipefail
-          apk=android/CyanBridge/app/build/outputs/apk/debug/app-debug.apk
-          ls -l "$apk"
-          "$ANDROID_HOME/build-tools/"*/aapt2 dump badging "$apk" | sed -n '1,5p' || true
+        run: bash tools/ci/android_debug_apk.sh
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
