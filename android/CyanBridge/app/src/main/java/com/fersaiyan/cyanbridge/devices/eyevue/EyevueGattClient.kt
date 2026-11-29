@@ -21,6 +21,7 @@ import com.fersaiyan.cyanbridge.shared.devices.eyevue.JieliRcsp
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,6 +32,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.UUID
 import kotlin.coroutines.resume
@@ -58,6 +60,16 @@ class EyevueGattClient(
         private val RCSP_WRITE_UUID: UUID = UUID.fromString(JieliRcsp.WRITE_UUID)
         private val RCSP_NOTIFY_UUID: UUID = UUID.fromString(JieliRcsp.NOTIFY_UUID)
         private const val OPERATION_TIMEOUT_MS = 10_000L
+        /** MTU the vendor app asks for; the glasses accept 512 on most units. */
+        private const val MTU_REQUEST = 512
+        /** How long to let the MTU exchange finish before the first command write. */
+        private const val MTU_WAIT_MS = 1_200L
+        /**
+         * Gap between CCCD writes and before the first command. JL-series firmware (the `CY 03`
+         * TK80171/JL7018 board) drops a descriptor write or command that follows the previous one
+         * immediately; the vendor `Star Glasses` app leaves >100 ms everywhere.
+         */
+        private const val GATT_SETUP_GAP_MS = 120L
         private val ENABLE_NOTIFICATION_VALUE = byteArrayOf(0x01, 0x00)
     }
 
@@ -114,6 +126,7 @@ class EyevueGattClient(
     private var serviceContinuation: CancellableContinuation<Unit>? = null
     private var descriptorContinuation: CancellableContinuation<Unit>? = null
     private var pendingWrite: CompletableDeferred<Boolean>? = null
+    private var mtuContinuation: CancellableContinuation<Int>? = null
 
     @SuppressLint("MissingPermission")
     private val callback = object : BluetoothGattCallback() {
@@ -209,6 +222,10 @@ class EyevueGattClient(
             if (callbackGatt !== gatt) return
             if (status == BluetoothGatt.GATT_SUCCESS) mtu = newMtu
             Log.i(TAG, "Eyevue MTU ${newMtu} status=$status")
+            mtuContinuation?.let { continuation ->
+                mtuContinuation = null
+                if (continuation.isActive) continuation.resume(newMtu)
+            }
         }
 
         override fun onCharacteristicWrite(
@@ -344,11 +361,15 @@ class EyevueGattClient(
                     val photoNotify = photoNotifyCharacteristic
                         ?: throw IOException("Eyevue AA15 photo characteristic was not found")
 
+                    // MTU first, then the CCCDs one by one with a gap, then a settle before the
+                    // manager's startup burst: CY 03 drops anything that races this setup.
+                    awaitMtu(connectedGatt, MTU_REQUEST)
                     enableNotifications(connectedGatt, commandNotify, "AA14")
+                    delay(GATT_SETUP_GAP_MS)
                     enableNotifications(connectedGatt, photoNotify, "AA15")
                     commandWrite.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    delay(GATT_SETUP_GAP_MS)
                 }
-                connectedGatt.requestMtu(512)
                 _state.value = EyevueGattState.CONNECTED
             }
             Result.success(Unit)
@@ -461,6 +482,7 @@ class EyevueGattClient(
     @SuppressLint("MissingPermission")
     private fun closeGatt() {
         photoAssembler.reset()
+        mtuContinuation = null
         val currentGatt = gatt
         gatt = null
         writeCharacteristic = null
@@ -517,6 +539,26 @@ class EyevueGattClient(
                     continuation.resumeWithException(IOException("Eyevue $label descriptor write returned false"))
                 }
             }
+        }
+    }
+
+    /** Requests a larger ATT MTU and waits for the exchange, so writes do not race it. */
+    @SuppressLint("MissingPermission")
+    private suspend fun awaitMtu(currentGatt: BluetoothGatt, requested: Int) {
+        try {
+            withTimeoutOrNull(MTU_WAIT_MS) {
+                suspendCancellableCoroutine<Int> { continuation ->
+                    mtuContinuation = continuation
+                    continuation.invokeOnCancellation { mtuContinuation = null }
+                    if (!currentGatt.requestMtu(requested)) {
+                        // No exchange will start; go on with the default MTU instead of waiting.
+                        mtuContinuation = null
+                        continuation.resume(mtu)
+                    }
+                }
+            }
+        } finally {
+            mtuContinuation = null
         }
     }
 

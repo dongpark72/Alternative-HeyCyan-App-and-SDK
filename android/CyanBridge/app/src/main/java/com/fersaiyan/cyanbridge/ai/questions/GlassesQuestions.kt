@@ -33,6 +33,7 @@ import com.fersaiyan.cyanbridge.shared.assistant.WakeQuestion
 import com.fersaiyan.cyanbridge.shared.devices.DeviceClass
 import com.fersaiyan.cyanbridge.shared.devices.GlassesFamilyProfile
 import com.fersaiyan.cyanbridge.shared.devices.GlassesFamilyProfiles
+import com.fersaiyan.cyanbridge.shared.glasses.AiWakeWordRoute
 import com.fersaiyan.cyanbridge.shared.glasses.GlassesAssistantMode
 import com.fersaiyan.cyanbridge.ui.main.GlassesSessionGuard
 import com.fersaiyan.cyanbridge.ui.main.assistantSetupBlockingMessage
@@ -288,8 +289,19 @@ internal class GlassesQuestions private constructor(context: Context) : Question
     /** Wake word or AI button: a decision-model question, the voice route or a photo question. */
     fun handleAiWakeWordActivation(source: String) {
         if (host?.isAiHijackEnabled == false) return
-        val route = AiWakeWordPreferences.route(appContext)
-        Log.i("AIHijack", "AI wake activation source=$source route=$route")
+        val wakeRoute = AiWakeWordPreferences.route(appContext)
+        // A voice wake that already answers through Gemini Live must open Live, not the local
+        // decision model: SMART routing would otherwise pick SPOKEN_DECISION and the Live session never
+        // starts. A wake deliberately mapped to the photo question keeps its photo flow (which opens
+        // Live with the photo anyway).
+        val liveVoiceProvider = AssistantQuestionRouting.voiceQuestionProvider(route())
+        val liveAnswersWake = wakeRoute == AiWakeWordRoute.VOICE_QUESTION &&
+            liveVoiceProvider != null &&
+            live.shouldUseForQuestions(liveVoiceProvider)
+        Log.i(
+            "AIHijack",
+            "AI wake activation source=$source route=$wakeRoute liveAnswersWake=$liveAnswersWake",
+        )
         runOnUiThread {
             if (source == "eyevue") {
                 EyevueManager.getInstance(appContext).stopVoiceRecognition()
@@ -302,9 +314,18 @@ internal class GlassesQuestions private constructor(context: Context) : Question
             // A voice question goes to the decision model whenever the answering model hears audio
             // (local Gemma 4, or an audio-capable Pro model); Settings > Question routing = Classic forces
             // the transcript router. A photo-mapped wake keeps the photo flow: photo + recording, no decision.
-            when (AssistantQuestionRouting.wakeQuestion(route, QuestionRoutingPrefs.mode(appContext), voice::questionAudioGoesToModel)) {
+            val wakeQuestion = if (liveAnswersWake) {
+                WakeQuestion.VOICE_QUESTION
+            } else {
+                AssistantQuestionRouting.wakeQuestion(
+                    wakeRoute,
+                    QuestionRoutingPrefs.mode(appContext),
+                    voice::questionAudioGoesToModel,
+                )
+            }
+            when (wakeQuestion) {
                 WakeQuestion.SPOKEN_DECISION -> {
-                    Log.i("AIHijack", "Spoken decision question (route=$route provider=${voice.spokenQuestionProvider()})")
+                    Log.i("AIHijack", "Spoken decision question (route=$wakeRoute provider=${voice.spokenQuestionProvider()})")
                     voice.triggerSpokenDecisionQuestion()
                 }
                 WakeQuestion.VOICE_QUESTION -> voice.triggerAssistantVoiceQuery()

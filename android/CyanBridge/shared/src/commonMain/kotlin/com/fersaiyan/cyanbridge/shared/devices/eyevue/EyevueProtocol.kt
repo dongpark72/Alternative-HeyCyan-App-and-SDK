@@ -232,16 +232,51 @@ object EyevueProtocol {
             byteArrayOf((year - 2000).toByte(), month.toByte(), day.toByte(), hour.toByte(), minute.toByte(), second.toByte()),
         )
 
+    /**
+     * Battery replies arrive in three shapes, all seen on real hardware:
+     * - ASCII digits, as the `CY 03` (TK80171) firmware answers `CMD_GET_BATTERY`:
+     *   `AC-55-00-05-17-39-33-00-83` carries `'9','3'` = 93%.
+     * - Packed BCD nibbles (`0x07, 0x05` = 75%), the shape earlier Eyevue units use.
+     * - A single binary byte (0-100) for boards that skip the second digit.
+     * Anything unreadable returns null instead of throwing, so one odd reply cannot break the link.
+     */
     fun parseBattery(frame: EyevueFrame): EyevueBattery? = when (frame.commandId) {
-        CMD_GET_BATTERY -> if (frame.payload.size < 2) null else EyevueBattery(
-            percent = (frame.payload[0].toInt() and 0x0F) * 10 + (frame.payload[1].toInt() and 0x0F),
-            isCharging = frame.payload.getOrNull(2)?.toInt() == 1,
-        )
-        CMD_RECEIVE_BATTERY -> if (frame.payload.size < 2) null else EyevueBattery(
-            percent = frame.payload[1].toInt() and 0xFF,
-            isCharging = frame.payload[0].toInt() == 1,
-        )
+        CMD_GET_BATTERY -> decodeGetBattery(frame.payload)
+        // payload[0] is the charging flag; the level follows as one byte or as two ASCII digits.
+        CMD_RECEIVE_BATTERY -> decodeReceivePercent(frame.payload)?.let { percent ->
+            EyevueBattery(percent = percent, isCharging = frame.payload[0].toInt() == 1)
+        }
         else -> null
+    }
+
+    private fun decodeGetBattery(payload: ByteArray): EyevueBattery? {
+        val percent = when {
+            payload.size >= 2 -> decodeTwoBytePercent(payload[0], payload[1])
+            payload.size == 1 -> (payload[0].toInt() and 0xFF).takeIf { it in 0..100 }
+            else -> null
+        } ?: return null
+        return EyevueBattery(percent = percent, isCharging = payload.getOrNull(2)?.toInt() == 1)
+    }
+
+    /** ASCII two-digit level (`'9','3'`) first, then packed BCD (`0x07,0x05`); null when out of range. */
+    private fun decodeTwoBytePercent(first: Byte, second: Byte): Int? {
+        val high = first.toInt() and 0xFF
+        val low = second.toInt() and 0xFF
+        if (high in ASCII_ZERO..ASCII_NINE && low in ASCII_ZERO..ASCII_NINE) {
+            return (high - ASCII_ZERO) * 10 + (low - ASCII_ZERO)
+        }
+        val bcd = (high and 0x0F) * 10 + (low and 0x0F)
+        return bcd.takeIf { it in 0..100 }
+    }
+
+    private fun decodeReceivePercent(payload: ByteArray): Int? {
+        if (payload.size < 2) return null
+        val level = payload[1].toInt() and 0xFF
+        val extra = payload.getOrNull(2)?.toInt()?.and(0xFF)
+        if (level in ASCII_ZERO..ASCII_NINE && extra != null && extra in ASCII_ZERO..ASCII_NINE) {
+            return (level - ASCII_ZERO) * 10 + (extra - ASCII_ZERO)
+        }
+        return level.takeIf { it in 0..100 }
     }
 
     fun parseWifiSsid(frame: EyevueFrame): String? {
@@ -306,6 +341,9 @@ object EyevueProtocol {
     }
 
     private val MEDIA_EXTENSIONS = listOf(".jpg", ".jpeg", ".mp4", ".opus")
+
+    private const val ASCII_ZERO = 0x30
+    private const val ASCII_NINE = 0x39
 
     private fun u16(high: Byte, low: Byte) = ((high.toInt() and 0xFF) shl 8) or (low.toInt() and 0xFF)
 }

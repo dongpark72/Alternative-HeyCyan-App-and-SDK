@@ -140,6 +140,43 @@ class EyevueProtocolTest {
     }
 
     @Test
+    fun parsesCy03AsciiBatteryReplies() {
+        // Real CY 03 (TK80171) bytes from btsnoop_hci.log over AA14:
+        // AC-55-00-05-17-39-33-00-83 answers CMD_GET_BATTERY with ASCII '9','3' = 93%.
+        val getBattery = EyevueProtocol.parseDatagram(
+            byteArrayOf(0xAC.toByte(), 0x55, 0x00, 0x05, 0x17, 0x39, 0x33, 0x00, 0x83.toByte()),
+        )
+        assertEquals(EyevueProtocol.CMD_GET_BATTERY, getBattery.commandId)
+        assertEquals(93, EyevueProtocol.parseBattery(getBattery)?.percent)
+        assertEquals(false, EyevueProtocol.parseBattery(getBattery)?.isCharging)
+
+        // AC-55-00-04-53-00-5C-AF is the periodic push: charging 0, 0x5C = 92%.
+        val pushed = EyevueProtocol.parseDatagram(
+            byteArrayOf(0xAC.toByte(), 0x55, 0x00, 0x04, 0x53, 0x00, 0x5C, 0xAF.toByte()),
+        )
+        assertEquals(EyevueProtocol.CMD_RECEIVE_BATTERY, pushed.commandId)
+        assertEquals(92, EyevueProtocol.parseBattery(pushed)?.percent)
+        assertEquals(false, EyevueProtocol.parseBattery(pushed)?.isCharging)
+    }
+
+    @Test
+    fun batteryParsingToleratesBinaryAndOddPayloads() {
+        // A single binary byte instead of two digits.
+        val singleByte = EyevueFrame(EyevueProtocol.CMD_GET_BATTERY, byteArrayOf(0x5D))
+        assertEquals(93, EyevueProtocol.parseBattery(singleByte)?.percent)
+
+        // A pushed reply that carries the level as ASCII digits after the charging flag.
+        val asciiPush = EyevueFrame(EyevueProtocol.CMD_RECEIVE_BATTERY, byteArrayOf(0x01, 0x39, 0x33))
+        assertEquals(93, EyevueProtocol.parseBattery(asciiPush)?.percent)
+        assertEquals(true, EyevueProtocol.parseBattery(asciiPush)?.isCharging)
+
+        // Unreadable or out-of-range values are ignored (null), never thrown.
+        assertEquals(null, EyevueProtocol.parseBattery(EyevueFrame(EyevueProtocol.CMD_RECEIVE_BATTERY, byteArrayOf(0x00, 0xFF.toByte()))))
+        assertEquals(null, EyevueProtocol.parseBattery(EyevueFrame(EyevueProtocol.CMD_GET_BATTERY, byteArrayOf())))
+        assertEquals(null, EyevueProtocol.parseBattery(EyevueFrame(EyevueProtocol.CMD_GET_BATTERY, byteArrayOf(0xFF.toByte()))))
+    }
+
+    @Test
     fun voiceAssistantPacketsMatchVendorBitFlags() {
         assertContentEquals(
             EyevueProtocol.valuePacket(EyevueProtocol.CMD_SET_VOICE_ASSISTANT_STATUS, 1),

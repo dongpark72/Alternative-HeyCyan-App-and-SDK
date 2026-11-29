@@ -3,6 +3,7 @@ package com.fersaiyan.cyanbridge.devices.eyevue
 import android.content.Context
 import android.util.Log
 import com.fersaiyan.cyanbridge.glasses.GlassesPhotoCapture
+import com.fersaiyan.cyanbridge.glasses.GlassesPhotoTransferException
 import com.fersaiyan.cyanbridge.glasses.NativeGlassesPhotoCapture
 import com.fersaiyan.cyanbridge.shared.devices.DeviceClass
 import com.fersaiyan.cyanbridge.shared.devices.eyevue.EyevueFrame
@@ -71,6 +72,51 @@ class EyevueManager private constructor(context: Context) {
         private const val RCSP_RECONNECT_ATTEMPTS = 20
         private const val RCSP_RECONNECT_DELAY_MS = 3_000L
         private const val RCSP_CANCEL_POLL_MS = 500L
+        /**
+         * Gap between the startup commands. The vendor `Star Glasses` app leaves 150-200 ms between
+         * every `AB-55` write and waits for its WriteReq acknowledgement; a `CY 03` (TK80171/JL7018)
+         * unit drops commands that arrive back-to-back, which left its battery/storage at `--`.
+         */
+        private const val STARTUP_COMMAND_GAP_MS = 200L
+        /** How many recent AA14 command ids to keep for field diagnostics. */
+        private const val DIAGNOSTIC_FRAME_HISTORY = 12
+        /** Command ids this app already handles, so a field log flags only the unknown ones. */
+        private val KNOWN_COMMAND_IDS = setOf(
+            EyevueProtocol.CMD_BRIGHTNESS,
+            EyevueProtocol.CMD_RECORD_TIME,
+            EyevueProtocol.CMD_WEAR_DETECT,
+            EyevueProtocol.CMD_GET_CAPACITY,
+            EyevueProtocol.CMD_GET_BATTERY,
+            EyevueProtocol.CMD_TAKE_PHOTO,
+            EyevueProtocol.CMD_RECORD_VIDEO,
+            EyevueProtocol.CMD_STOP_RECORD,
+            EyevueProtocol.CMD_CONTROL_MUSIC,
+            EyevueProtocol.CMD_CONTROL_VOLUME,
+            EyevueProtocol.CMD_RECORD_AUDIO,
+            EyevueProtocol.CMD_GET_WIFI_INFO,
+            EyevueProtocol.CMD_GET_CUSTOMER,
+            EyevueProtocol.CMD_APP_LIVE,
+            EyevueProtocol.CMD_GET_DEVICE_STATUS,
+            EyevueProtocol.CMD_GET_DEVICE_INFO,
+            EyevueProtocol.CMD_GET_VOLUME,
+            EyevueProtocol.CMD_GET_MEDIA_COUNT,
+            EyevueProtocol.CMD_SET_TIME,
+            EyevueProtocol.CMD_FILE_DOWNLOAD_FINISH,
+            EyevueProtocol.CMD_GET_SUPPORT_FUNCTION,
+            EyevueProtocol.CMD_STOP_VOICE_RECOGNITION,
+            EyevueProtocol.CMD_START_VOICE_STREAM,
+            EyevueProtocol.CMD_GET_VOICE_ASSISTANT_STATUS,
+            EyevueProtocol.CMD_SET_VOICE_ASSISTANT_STATUS,
+            EyevueProtocol.CMD_RECEIVE_BATTERY,
+            EyevueProtocol.CMD_RECEIVE_WIFI_INFO,
+            EyevueProtocol.CMD_RECEIVE_THUMBNAIL_COUNT,
+            EyevueProtocol.CMD_RECEIVE_CUSTOMER,
+            EyevueProtocol.CMD_RECEIVE_VOICE_DATA,
+            EyevueProtocol.CMD_RECEIVE_VOICE_DATA_START,
+            EyevueProtocol.CMD_RECEIVE_VOICE_DATA_END,
+            EyevueProtocol.CMD_RECEIVE_PHOTO_DATA,
+            69,
+        )
 
         @Volatile
         private var instance: EyevueManager? = null
@@ -89,12 +135,25 @@ class EyevueManager private constructor(context: Context) {
     private val _state = MutableStateFlow(EyevueState())
     private val _wakeWordEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private var connectJob: Job? = null
+
+    /** Field diagnostics: recent AA14 command ids plus the AA15 photo-stream bookkeeping. */
+    private val diagnosticsLock = Any()
+    private val recentFrameIds = ArrayDeque<String>()
+    private val unknownFrameIds = mutableSetOf<Int>()
+    private var aa15PacketCount = 0
+    private var aa15LastSummary = "none"
+    private var photoShutterSummary = "not requested"
+
     private val photoCapture = NativeGlassesPhotoCapture(
         device = DeviceClass.EYEVUE,
         connected = client::isConnected,
         trigger = {
             // AA15 AI stream; await the actual write rather than launching a detached command.
-            if (!sendNow(EyevueProtocol.buildAiPhotoPacket(), "take AI photo")) {
+            val sent = sendNow(EyevueProtocol.buildAiPhotoPacket(), "take AI photo")
+            synchronized(diagnosticsLock) {
+                photoShutterSummary = if (sent) "AI shutter written" else "AI shutter write failed"
+            }
+            if (!sent) {
                 throw IOException("Could not request the Eyevue photo")
             }
         },
@@ -112,6 +171,17 @@ class EyevueManager private constructor(context: Context) {
 
     init {
         client.photoPacketListener = { packet ->
+            val commandId = if (packet.size > 4) packet[4].toInt() and 255 else -1
+            synchronized(diagnosticsLock) {
+                aa15PacketCount++
+                aa15LastSummary = "cmd=0x%02X len=%d".format(commandId, packet.size)
+            }
+            Log.d(TAG, "Eyevue AA15 packet cmd=0x%02X len=%d hex=%s".format(commandId, packet.size, hexOf(packet)))
+            if (commandId == EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_START ||
+                commandId == EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_END
+            ) {
+                Log.i(TAG, "Eyevue AA15 photo stream cmd=0x%02X len=%d".format(commandId, packet.size))
+            }
             photoCapture.onPacket()
             if (packet.size > 4 && (packet[4].toInt() and 255) == EyevueProtocol.CMD_RECEIVE_PHOTO_DATA_START) {
                 GeminiLiveImageButtonRouter.nativePhotoReceiver(DeviceClass.EYEVUE)?.let { receiver ->
@@ -172,10 +242,19 @@ class EyevueManager private constructor(context: Context) {
                 protocolState = EyevueGattState.CONNECTED.name,
                 lastError = null,
             )
-            // Match the vendor startup burst without sending any Oudmon command.
+            // Match the vendor startup burst without sending any Oudmon command. The gap mirrors
+            // the vendor app (150-200 ms after each WriteReq acknowledgement) because CY 03 drops
+            // writes that follow each other immediately.
             sendNow(EyevueProtocol.buildGetCustomerPacket(), "get customer")
+            delay(STARTUP_COMMAND_GAP_MS)
             sendNow(EyevueProtocol.buildGetBatteryPacket(), "get battery")
+            delay(STARTUP_COMMAND_GAP_MS)
             sendNow(EyevueProtocol.buildGetCapacityPacket(), "get capacity")
+            delay(STARTUP_COMMAND_GAP_MS)
+            // CY 03 answers CMD_GET_MEDIA_COUNT (64) with CMD_RECEIVE_THUMBNAIL_COUNT (66), which is
+            // what fills the storage counter on the dashboard.
+            sendNow(EyevueProtocol.valuePacket(EyevueProtocol.CMD_GET_MEDIA_COUNT, 0), "get media count")
+            delay(STARTUP_COMMAND_GAP_MS)
             sendNow(EyevueProtocol.buildGetVoiceAssistantStatusPacket(), "get AI wake-word status")
         }
     }
@@ -207,7 +286,18 @@ class EyevueManager private constructor(context: Context) {
         "take photo",
     )
 
-    suspend fun capturePhotoForAi(timeoutMs: Long = 12_000L): ByteArray = photoCapture.capture(timeoutMs)
+    suspend fun capturePhotoForAi(timeoutMs: Long = 12_000L): ByteArray {
+        resetPhotoDiagnostics()
+        return try {
+            photoCapture.capture(timeoutMs)
+        } catch (error: GlassesPhotoTransferException) {
+            // The UI shows one generic sentence; keep what actually arrived on the link in the log
+            // and in the exception so a field test says which packet was missing.
+            val detail = photoDiagnostics()
+            Log.w(TAG, "Eyevue AI photo failed: ${error.message} | ${detail}")
+            throw GlassesPhotoTransferException("${error.message} [$detail]", error)
+        }
+    }
 
     fun stopVoiceRecognition() = send(
         EyevueProtocol.buildStopVoiceRecognitionPacket(),
@@ -544,6 +634,18 @@ class EyevueManager private constructor(context: Context) {
 
     private fun handleFrame(frame: EyevueFrame) {
         Log.d(TAG, "Eyevue frame cmd=${frame.commandId} payloadSize=${frame.payload.size}")
+        recordFrameForDiagnostics(frame)
+        if (frame.commandId !in KNOWN_COMMAND_IDS) {
+            val firstSighting = synchronized(diagnosticsLock) { unknownFrameIds.add(frame.commandId) }
+            if (firstSighting) {
+                Log.i(
+                    TAG,
+                    "Eyevue unknown command 0x%02X (%d bytes) hex=%s".format(
+                        frame.commandId, frame.payload.size, hexOf(frame.payload),
+                    ),
+                )
+            }
+        }
         EyevueProtocol.parseBattery(frame)?.let { battery ->
             _state.value = _state.value.copy(
                 batteryPercent = battery.percent.coerceIn(0, 100),
@@ -582,7 +684,6 @@ class EyevueManager private constructor(context: Context) {
                 Log.i(TAG, "Eyevue AI wake word started a voice stream")
                 _wakeWordEvents.tryEmit(Unit)
             }
-
             EyevueProtocol.CMD_GET_MEDIA_COUNT,
             EyevueProtocol.CMD_RECEIVE_THUMBNAIL_COUNT,
             -> parseU16(frame.payload)?.let { count ->
@@ -603,6 +704,40 @@ class EyevueManager private constructor(context: Context) {
     private fun parseU16(payload: ByteArray): Int? {
         if (payload.size < 2) return null
         return ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)
+    }
+
+    private fun recordFrameForDiagnostics(frame: EyevueFrame) {
+        synchronized(diagnosticsLock) {
+            recentFrameIds.addLast("0x%02X(%d)".format(frame.commandId, frame.payload.size))
+            while (recentFrameIds.size > DIAGNOSTIC_FRAME_HISTORY) recentFrameIds.removeFirst()
+        }
+    }
+
+    /** Clears the counters so a failed AI photo reports only what that attempt received. */
+    private fun resetPhotoDiagnostics() {
+        synchronized(diagnosticsLock) {
+            recentFrameIds.clear()
+            unknownFrameIds.clear()
+            aa15PacketCount = 0
+            aa15LastSummary = "none"
+            photoShutterSummary = "not requested"
+        }
+    }
+
+    /**
+     * One line for a failed AI photo: what the shutter write did, how many AA15 packets arrived
+     * and which AA14 commands the link saw. `aa15Packets=0` means the glasses never opened the
+     * photo stream (command mismatch); `aa15Packets>0` with `cmd=0x98` only means chunks came but
+     * the end/JPEG was missing.
+     */
+    private fun photoDiagnostics(): String = synchronized(diagnosticsLock) {
+        "eyevue diag: aa15Packets=$aa15PacketCount lastAA15=$aa15LastSummary " +
+            "shutter=$photoShutterSummary aa14=[${recentFrameIds.joinToString(",")}]"
+    }
+
+    private fun hexOf(bytes: ByteArray, maxBytes: Int = 24): String {
+        val shown = bytes.take(maxBytes).joinToString("") { "%02X".format(it) }
+        return if (bytes.size > maxBytes) "$shown…(len=${bytes.size})" else shown
     }
 
     private fun updateError(message: String) {

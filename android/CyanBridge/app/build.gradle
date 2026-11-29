@@ -89,7 +89,10 @@ if (localPropertiesFile.exists()) {
 def metaGithubToken = System.getenv("META_GITHUB_TOKEN")
         ?: System.getenv("GITHUB_TOKEN")
         ?: localProperties.getProperty("github_token")
-def metaDatEnabled = metaGithubToken != null && !metaGithubToken.trim().isEmpty()
+// Meta Wearables DAT 0.8.0 is also published on Maven Central (com.meta.wearable), so the SDK no
+// longer needs a GitHub Packages token. Keep the token for the private preview repository but
+// resolve the public artifact when none is configured, which is what hosted CI and forks have.
+def metaDatEnabled = true
 def testAbi = providers.gradleProperty("testAbi").orNull
 // LiteRT-LM runtime line. 0.18.0 adds EmbeddingEngine (EmbeddingGemma 2 text/audio)
 // and ModelInfo; version-specific calls live in src/litertlm<version>/java.
