@@ -294,7 +294,7 @@ internal class GlassesQuestions private constructor(context: Context) : Question
         // decision model: SMART routing would otherwise pick SPOKEN_DECISION and the Live session never
         // starts. A wake deliberately mapped to the photo question keeps its photo flow (which opens
         // Live with the photo anyway).
-        val liveVoiceProvider = AssistantQuestionRouting.voiceQuestionProvider(route())
+        val liveVoiceProvider = AssistantQuestionRouting.voiceQuestionProvider(currentRoute())
         val liveAnswersWake = wakeRoute == AiWakeWordRoute.VOICE_QUESTION &&
             liveVoiceProvider != null &&
             live.shouldUseForQuestions(liveVoiceProvider)
