@@ -110,29 +110,94 @@ class EyevueProtocolTest {
 
     @Test
     fun parsesGlassesAiSessionNotification() {
-        // Real CY 03 frames captured while the wearer said "Hey Star": the glasses open their own
-        // AI session with 0x45 and payload[5]=1 instead of starting a 151 voice stream.
+        // Real CY 03 frames from the 2026-11-30 field log. Byte 0 is the session flag and byte 7 is
+        // set in the opening AND the closing frame, so the closing one must not read as a wake.
         val opened = EyevueProtocol.parseDatagram(
             byteArrayOf(
-                0xAC.toByte(), 0x55, 0x00, 0x0C, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x01, 0x00, 0x00, 0x00, 0x00, 0x46,
+                0xAC.toByte(), 0x55, 0x00, 0x0C, 0x45, 0x01, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x01, 0x00, 0x00, 0x47,
             ),
         )
         assertEquals(EyevueProtocol.CMD_RECEIVE_VOICE_ASSISTANT_STATE, opened.commandId)
         assertEquals(true, EyevueProtocol.parseVoiceAssistantState(opened)?.isActive)
 
-        // The closing frame the glasses send when the session times out: same command, all zeros.
+        // The closing frame the glasses send when the session ends (`09:32:54`, `09:39:38`).
         val closed = EyevueProtocol.parseDatagram(
             byteArrayOf(
                 0xAC.toByte(), 0x55, 0x00, 0x0C, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x00, 0x00, 0x00, 0x00, 0x45,
+                0x00, 0x00, 0x01, 0x00, 0x00, 0x46,
             ),
         )
         assertEquals(false, EyevueProtocol.parseVoiceAssistantState(closed)?.isActive)
 
+        // A closing frame that arrives with the media Wi-Fi sync sets byte 9 too (`09:39:12`).
+        val closedDuringMediaSync = EyevueProtocol.parseDatagram(
+            byteArrayOf(
+                0xAC.toByte(), 0x55, 0x00, 0x0C, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x01, 0x00, 0x01, 0x47,
+            ),
+        )
+        assertEquals(false, EyevueProtocol.parseVoiceAssistantState(closedDuringMediaSync)?.isActive)
+
+        // The first capture of this firmware reported the same flag at byte 5; keep reading it.
+        val legacyOpened = EyevueProtocol.parseDatagram(
+            byteArrayOf(
+                0xAC.toByte(), 0x55, 0x00, 0x0C, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x01, 0x00, 0x00, 0x00, 0x00, 0x46,
+            ),
+        )
+        assertEquals(true, EyevueProtocol.parseVoiceAssistantState(legacyOpened)?.isActive)
+
         // Unrelated commands and an empty payload are not a wake.
         assertEquals(null, EyevueProtocol.parseVoiceAssistantState(EyevueFrame(EyevueProtocol.CMD_GET_BATTERY, byteArrayOf(0x01))))
         assertEquals(null, EyevueProtocol.parseVoiceAssistantState(EyevueFrame(EyevueProtocol.CMD_RECEIVE_VOICE_ASSISTANT_STATE, byteArrayOf())))
+    }
+
+    @Test
+    fun stopVoiceIsNeverWrittenWhileAPhotoStreams() {
+        // The 0x56 write is what cut the AI photo transfer at ~5 KB, so the capture lock wins.
+        assertEquals(
+            false,
+            EyevueAiSessionPolicy.shouldWriteStopVoice(nowMs = 10_000L, lastStopVoiceAtMs = null, capturingPhoto = true),
+        )
+        assertEquals(
+            false,
+            EyevueAiSessionPolicy.shouldWriteStopVoice(nowMs = 10_000L, lastStopVoiceAtMs = 1_000L, capturingPhoto = true),
+        )
+    }
+
+    @Test
+    fun stopVoiceDropsOnlyTheDuplicateThatFollowsAWake() {
+        // One wake sent its 0x56; the voice query that follows arrives 31 ms later (09:32:41 log).
+        assertEquals(
+            true,
+            EyevueAiSessionPolicy.shouldWriteStopVoice(nowMs = 10_000L, lastStopVoiceAtMs = null, capturingPhoto = false),
+        )
+        assertEquals(
+            false,
+            EyevueAiSessionPolicy.shouldWriteStopVoice(nowMs = 10_031L, lastStopVoiceAtMs = 10_000L, capturingPhoto = false),
+        )
+        assertEquals(
+            false,
+            EyevueAiSessionPolicy.shouldWriteStopVoice(
+                nowMs = 10_000L + EyevueAiSessionPolicy.STOP_VOICE_DUPLICATE_WINDOW_MS - 1,
+                lastStopVoiceAtMs = 10_000L,
+                capturingPhoto = false,
+            ),
+        )
+        // A later wake, and the close that follows every AI photo, still go out.
+        assertEquals(
+            true,
+            EyevueAiSessionPolicy.shouldWriteStopVoice(
+                nowMs = 10_000L + EyevueAiSessionPolicy.STOP_VOICE_DUPLICATE_WINDOW_MS,
+                lastStopVoiceAtMs = 10_000L,
+                capturingPhoto = false,
+            ),
+        )
+        assertEquals(
+            true,
+            EyevueAiSessionPolicy.shouldWriteStopVoice(nowMs = 40_000L, lastStopVoiceAtMs = 10_000L, capturingPhoto = false),
+        )
     }
 
     @Test

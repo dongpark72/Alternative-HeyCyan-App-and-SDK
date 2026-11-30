@@ -7,12 +7,15 @@ import com.fersaiyan.cyanbridge.glasses.GlassesPhotoTransferException
 import com.fersaiyan.cyanbridge.glasses.GlassesSessionCoordinator
 import com.fersaiyan.cyanbridge.glasses.NativeGlassesPhotoCapture
 import com.fersaiyan.cyanbridge.shared.devices.DeviceClass
+import com.fersaiyan.cyanbridge.shared.devices.eyevue.EyevueAiSessionPolicy
 import com.fersaiyan.cyanbridge.shared.devices.eyevue.EyevueFrame
 import com.fersaiyan.cyanbridge.shared.devices.eyevue.EyevueProtocol
 import com.fersaiyan.cyanbridge.shared.devices.eyevue.RcspOtaSender
 import com.fersaiyan.cyanbridge.shared.devices.eyevue.RcspTargetInfo
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.fersaiyan.cyanbridge.ai.live.GeminiLiveImageButtonRouter
@@ -176,6 +179,13 @@ class EyevueManager private constructor(context: Context) {
     @Volatile
     private var glassesAiSessionActive = false
 
+    /** Serialises the 0x56 decision with its write, so two callers in one moment cannot both send. */
+    private val stopVoiceMutex = Mutex()
+
+    /** Monotonic time of the last `0x56` that went out; 0 when this link never sent one. */
+    @Volatile
+    private var lastStopVoiceAtMs = 0L
+
     /** The RCSP target info read last on this connection (firmware version). */
     @Volatile var rcspInfo: RcspTargetInfo? = null
         private set
@@ -245,6 +255,9 @@ class EyevueManager private constructor(context: Context) {
                     // whose vendor callback never arrived kept the slot and blocked AI photos.
                     GlassesSessionCoordinator.clearBackgroundCommands(DeviceClass.EYEVUE)
                     glassesAiSessionActive = false
+                    // A new link has its own AI session, so its first 0x56 must not be taken for a
+                    // duplicate of one the previous link already received.
+                    lastStopVoiceAtMs = 0L
                 }
                 val current = _state.value
                 val label = when (gattState) {
@@ -356,37 +369,83 @@ class EyevueManager private constructor(context: Context) {
     )
 
     suspend fun capturePhotoForAi(timeoutMs: Long = 12_000L): ByteArray {
-        var lastError: GlassesPhotoTransferException? = null
-        // Two tries: a CY 03 drops the AI stream when the link is slow (the AI session closes
-        // before the last chunks), and a second shutter on the now-idle link often gets through.
-        repeat(AI_PHOTO_ATTEMPTS) { attempt ->
-            resetPhotoDiagnostics()
-            // Re-assert the vendor's fast connection every time: Android returns the link to balanced
-            // parameters when the app idles, which is what made the chunks arrive 350 ms apart.
-            client.requestHighPriority()
-            try {
-                // The retry gets a shorter deadline: the user is waiting on a photo, and a second
-                // attempt on the same link rarely needs the full window.
-                return photoCapture.capture(if (attempt == 0) timeoutMs else minOf(timeoutMs, 8_000L))
-            } catch (error: GlassesPhotoTransferException) {
-                lastError = error
-                // The UI shows one generic sentence; keep what actually arrived on the link in the log
-                // and in the exception so a field test says which packet was missing.
-                val detail = photoDiagnostics()
-                Log.w(TAG, "Eyevue AI photo attempt ${attempt + 1} failed: ${error.message} | ${detail}")
-                if (attempt == AI_PHOTO_ATTEMPTS - 1 || !client.isConnected()) {
-                    throw GlassesPhotoTransferException("${error.message} [$detail]", error)
+        try {
+            var lastError: GlassesPhotoTransferException? = null
+            // Two tries: a CY 03 drops the AI stream when the link is slow (the AI session closes
+            // before the last chunks), and a second shutter on the now-idle link often gets through.
+            repeat(AI_PHOTO_ATTEMPTS) { attempt ->
+                resetPhotoDiagnostics()
+                // Re-assert the vendor's fast connection every time: Android returns the link to balanced
+                // parameters when the app idles, which is what made the chunks arrive 350 ms apart.
+                client.requestHighPriority()
+                try {
+                    // The retry gets a shorter deadline: the user is waiting on a photo, and a second
+                    // attempt on the same link rarely needs the full window.
+                    return photoCapture.capture(if (attempt == 0) timeoutMs else minOf(timeoutMs, 8_000L))
+                } catch (error: GlassesPhotoTransferException) {
+                    lastError = error
+                    // The UI shows one generic sentence; keep what actually arrived on the link in the log
+                    // and in the exception so a field test says which packet was missing.
+                    val detail = photoDiagnostics()
+                    Log.w(TAG, "Eyevue AI photo attempt ${attempt + 1} failed: ${error.message} | ${detail}")
+                    if (attempt == AI_PHOTO_ATTEMPTS - 1 || !client.isConnected()) {
+                        throw GlassesPhotoTransferException("${error.message} [$detail]", error)
+                    }
+                    delay(AI_PHOTO_RETRY_DELAY_MS)
                 }
-                delay(AI_PHOTO_RETRY_DELAY_MS)
             }
+            throw lastError ?: GlassesPhotoTransferException("EYEVUE photo capture failed")
+        } finally {
+            // Runs after the transport released the capture lock (its stream drain is inside
+            // withCapture), so this cannot cut a transfer — and on a failure too, so a dead attempt
+            // never leaves the glasses sitting in the AI session the shutter opened.
+            withContext(NonCancellable) { closeAiSessionAfterPhoto() }
         }
-        throw lastError ?: GlassesPhotoTransferException("EYEVUE photo capture failed")
     }
 
-    fun stopVoiceRecognition() = send(
-        EyevueProtocol.buildStopVoiceRecognitionPacket(),
-        "stop voice recognition",
-    )
+    /**
+     * The glasses keep the AI session their shutter opened (`0x45` `01 00 …`) until the app closes
+     * it. After the 09:38 AI photo the CY 03 stayed in that session and stopped reporting
+     * "Hey Star" until the app was restarted; the vendor app writes `0x56` once when the photo is
+     * done, so the same close runs at the end of every AI photo here.
+     */
+    private suspend fun closeAiSessionAfterPhoto() {
+        if (stopVoiceRecognitionNow("close the glasses AI session after the AI photo")) {
+            Log.i(TAG, "Eyevue AI photo finished — closed the glasses AI session (0x56)")
+        }
+    }
+
+    fun stopVoiceRecognition() {
+        scope.launch { stopVoiceRecognitionNow("stop voice recognition") }
+    }
+
+    /**
+     * The single `0x56` write path. Refused while an AI photo streams (that write cut the transfer
+     * at ~5 KB) and within the duplicate window of the previous one (the 09:32:41 log shows two
+     * writes 31 ms apart for one wake). Returns true when the frame actually went out.
+     */
+    private suspend fun stopVoiceRecognitionNow(operation: String): Boolean = stopVoiceMutex.withLock {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val capturing = GlassesPhotoCapture.isCapturing(DeviceClass.EYEVUE)
+        val last = lastStopVoiceAtMs.takeIf { it > 0L }
+        if (!EyevueAiSessionPolicy.shouldWriteStopVoice(now, last, capturing)) {
+            val why = if (capturing) {
+                "an AI photo capture owns the link"
+            } else {
+                "already sent ${now - (last ?: now)} ms ago"
+            }
+            Log.i(TAG, "Eyevue 0x56 skipped ($operation): $why")
+            return@withLock false
+        }
+        val sent = sendNow(EyevueProtocol.buildStopVoiceRecognitionPacket(), operation)
+        if (sent) {
+            lastStopVoiceAtMs = android.os.SystemClock.elapsedRealtime()
+            // The write closed the glasses' session; the glasses may not confirm it with an idle
+            // 0x45 frame, and a stale true would swallow the next wake's rising edge.
+            glassesAiSessionActive = false
+        }
+        sent
+    }
 
     fun toggleVideo() {
         launchCameraCommand("toggle video") {
@@ -779,7 +838,8 @@ class EyevueManager private constructor(context: Context) {
                     )
                     // CY 03 reports "Hey Star" here instead of opening a voice stream itself, so the
                     // rising edge is the wake event; it must not fire again for the repeat frames
-                    // the glasses send while the session stays open.
+                    // the glasses send while the session stays open. The closing frame (`00 00 …`)
+                    // reads as idle now, so the next wake is a rising edge again.
                     //
                     // The same frame is also the acknowledgement of `take AI photo` (it arrives right
                     // after the shutter). Treating that one as a wake started a voice query, whose

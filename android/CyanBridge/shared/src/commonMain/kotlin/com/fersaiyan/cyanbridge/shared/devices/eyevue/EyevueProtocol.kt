@@ -303,13 +303,22 @@ object EyevueProtocol {
     }
 
     /**
-     * Reads the AI-session notification. Any set payload byte counts as active, so a firmware that
-     * moves the flag to another offset still registers as a wake; an all-zero payload closes it.
+     * Reads the AI-session notification. Payload byte 0 is the session flag: the CY 03 frames of the
+     * 2026-11-30 field log are `01 00 00 00 00 00 00 01 00 00` while the glasses' AI session is open
+     * and `00 00 00 00 00 00 00 01 00 00` once it closes, so byte 7 is set in both and must not decide
+     * anything. Byte 9 is also set in some closing frames (`… 00 01`) that arrive with a media/Wi-Fi
+     * sync. Treating "any set byte" as active read every closing frame as a wake, which left the app
+     * believing the session was still open and stopped "Hey Star" from answering (09:38 log); an
+     * earlier capture of this firmware put the flag at byte 5 instead, so that offset still counts.
      */
     fun parseVoiceAssistantState(frame: EyevueFrame): EyevueVoiceAssistantState? {
         if (frame.commandId != CMD_RECEIVE_VOICE_ASSISTANT_STATE) return null
         if (frame.payload.isEmpty()) return null
-        return EyevueVoiceAssistantState(isActive = frame.payload.any { (it.toInt() and 0xFF) != 0 })
+        // Offset the same session flag arrived at in the first CY 03 capture of this firmware.
+        val legacyIndex = 5
+        val sessionFlag = frame.payload[0].toInt() and 0xFF
+        val legacyFlag = frame.payload.getOrNull(legacyIndex)?.toInt()?.and(0xFF) ?: 0
+        return EyevueVoiceAssistantState(isActive = sessionFlag != 0 || legacyFlag != 0)
     }
 
     fun parseVoiceAssistantStatus(frame: EyevueFrame): EyevueVoiceAssistantStatus? {
