@@ -22,6 +22,10 @@ internal object GeminiLiveTools {
     const val START_AUDIO = "start_audio"
     const val STOP_AUDIO = "stop_audio"
 
+    // AI-photo shutter: the image streams back to the phone and into the running conversation, so the
+    // model can answer "what is this?". Unlike the tools above, nothing is saved on the glasses.
+    const val LOOK_AT_VIEW = "look_at_view"
+
     // Phone-side audio transport: volume of the active stream and media keys, which the paired
     // glasses/handsfree receive as their own A2DP volume and buttons.
     const val VOLUME_UP = "volume_up"
@@ -64,6 +68,12 @@ internal object GeminiLiveTools {
         STOP_AUDIO to
             "Stop the audio-only recording that is running on the user's smart glasses. Call it when the user asks " +
             "to stop the recording or the voice memo (for example \"녹음 그만\", \"녹음 중지\", \"stop recording audio\").",
+        LOOK_AT_VIEW to
+            "Look through the user's smart glasses: takes a fresh photo with the glasses camera and puts it in " +
+            "this conversation, so you can answer what the user is asking about what they see. Call it when the " +
+            "user asks what something is, asks you to look, read or identify something, or asks about what is in " +
+            "front of them (for example \"이게 뭐야?\", \"내 앞에 뭐가 있어?\", \"이거 읽어줘\", \"what is this?\", " +
+            "\"look at this\"). After the call, describe or answer from the new photo in one or two short sentences.",
         VOLUME_UP to
             "Turn the media volume of the phone, and of the Bluetooth headset or glasses it plays through, up one " +
             "step. Call it when the user asks for the sound to be louder (for example \"볼륨 올려줘\", \"소리 키워\", " +

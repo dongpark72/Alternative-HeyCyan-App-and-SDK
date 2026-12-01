@@ -50,13 +50,14 @@ internal object LiveControlToolPolicy {
         GeminiLiveTools.MEDIA_PLAY_PAUSE,
     )
 
-    /** On-glasses camera and recorder buttons. */
+    /** On-glasses camera and recorder buttons, plus the read-aloud view photo. */
     val GLASSES_CONTROLS: List<String> = listOf(
         GeminiLiveTools.TAKE_PHOTO,
         GeminiLiveTools.START_VIDEO,
         GeminiLiveTools.STOP_VIDEO,
         GeminiLiveTools.START_AUDIO,
         GeminiLiveTools.STOP_AUDIO,
+        GeminiLiveTools.LOOK_AT_VIEW,
     )
 
     /**
@@ -85,8 +86,12 @@ internal object LiveControlToolPolicy {
 
     fun isPhoneAudioTool(toolName: String): Boolean = toolName in PHONE_AUDIO_TOOLS
 
+    /** The AI-photo tool is answered by the Live session itself, not by [LiveGlassesControls]. */
+    fun isLookAtView(toolName: String): Boolean = toolName == GeminiLiveTools.LOOK_AT_VIEW
+
     /** True when this build runs the tool (the glasses buttons or the phone's audio controls). */
-    fun handles(toolName: String): Boolean = glassesAction(toolName) != null || isPhoneAudioTool(toolName)
+    fun handles(toolName: String): Boolean =
+        glassesAction(toolName) != null || isPhoneAudioTool(toolName) || isLookAtView(toolName)
 }
 
 /**
@@ -106,6 +111,9 @@ internal class LiveDeviceControls(context: Context) {
         LiveControlToolPolicy.glassesAction(toolName)?.let { return glasses.run(it) }
         return if (LiveControlToolPolicy.isPhoneAudioTool(toolName)) phoneAudio.run(toolName) else null
     }
+
+    /** True when the selected glasses have a live link right now. */
+    fun glassesConnected(): Boolean = glasses.connected()
 }
 
 /**
@@ -119,6 +127,12 @@ internal class LiveGlassesControls(private val context: Context) {
     fun tools(): List<String> {
         val device = DeviceProfileStore.selectedClass(appContext)
         return LiveControlToolPolicy.tools(device, isConnected(device))
+    }
+
+    /** True when the selected family is one we drive and its link is up. */
+    fun connected(): Boolean {
+        val device = DeviceProfileStore.selectedClass(appContext)
+        return LiveControlToolPolicy.usesGlassesCommands(device) && isConnected(device)
     }
 
     private fun isConnected(device: DeviceClass): Boolean = when (device) {

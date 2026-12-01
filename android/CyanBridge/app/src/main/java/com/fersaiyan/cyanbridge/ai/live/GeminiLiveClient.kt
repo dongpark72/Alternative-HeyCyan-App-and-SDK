@@ -351,6 +351,17 @@ class GeminiLiveClient(
         return sent
     }
 
+    /**
+     * Puts the photo a tool call captured into the session and only then answers the call: realtime
+     * video is sampled at up to one frame a second, so a response sent in the same instant can be
+     * answered before the model has the picture. False when the session was not ready for an image.
+     */
+    suspend fun sendToolPhoto(id: String, name: String, jpegBytes: ByteArray, response: JSONObject): Boolean {
+        if (!sendVideoFrame(jpegBytes)) return false
+        delay(IMAGE_INGEST_WAIT_MS)
+        return sendToolResponse(id, name, response)
+    }
+
     /** Images this session can still send before the relay's per-session limit. */
     fun remainingVisualInputs(): Int = visualInputLimit() - session.visualInputCount
 

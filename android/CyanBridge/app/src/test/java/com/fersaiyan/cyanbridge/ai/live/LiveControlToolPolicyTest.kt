@@ -22,6 +22,7 @@ class LiveControlToolPolicyTest {
         GeminiLiveTools.STOP_VIDEO,
         GeminiLiveTools.START_AUDIO,
         GeminiLiveTools.STOP_AUDIO,
+        GeminiLiveTools.LOOK_AT_VIEW,
     )
     private val phoneTools = listOf(
         GeminiLiveTools.VOLUME_UP,
@@ -37,7 +38,7 @@ class LiveControlToolPolicyTest {
             val tools = LiveControlToolPolicy.tools(device, glassesConnected = true)
             assertTrue("$device phone tools", tools.containsAll(phoneTools))
             assertTrue("$device glasses tools", tools.containsAll(glassesTools))
-            assertEquals(10, tools.size)
+            assertEquals(11, tools.size)
         }
         // Volume and media keys reach the paired glasses over A2DP even before the BLE link is up,
         // so they stay declared without a connection.
@@ -55,6 +56,7 @@ class LiveControlToolPolicyTest {
         assertEquals(GlassesControlAction.START_AUDIO, LiveControlToolPolicy.glassesAction("start_audio"))
         assertEquals(GlassesControlAction.STOP_AUDIO, LiveControlToolPolicy.glassesAction("stop_audio"))
         assertNull(LiveControlToolPolicy.glassesAction("volume_up"))
+        assertNull("the view photo is answered by the Live session itself", LiveControlToolPolicy.glassesAction("look_at_view"))
         assertNull(LiveControlToolPolicy.glassesAction("phone_task"))
 
         for (name in glassesTools + phoneTools) assertTrue("$name handled", LiveControlToolPolicy.handles(name))
@@ -66,7 +68,7 @@ class LiveControlToolPolicyTest {
     fun `every control is declared with a description and no parameters`() {
         val declarations = GeminiLiveTools.declarations(glassesTools + phoneTools)!!
         val functions = declarations.getJSONObject(0).getJSONArray("functionDeclarations")
-        assertEquals(10, functions.length())
+        assertEquals(11, functions.length())
         val names = (0 until functions.length()).map { functions.getJSONObject(it).getString("name") }
         assertEquals(glassesTools + phoneTools, names)
         for (name in names) {
@@ -78,6 +80,10 @@ class LiveControlToolPolicyTest {
         // Phrases the user actually says decide the call, so a Korean request is named in the text.
         assertTrue(
             functions.getJSONObject(0).getString("description").contains("사진 찍어줘"),
+        )
+        assertTrue(
+            "the view photo names the Korean question that asks for it",
+            functions.getJSONObject(5).getString("description").contains("이게 뭐야?"),
         )
         assertNull(GeminiLiveTools.declarations(emptyList()))
     }

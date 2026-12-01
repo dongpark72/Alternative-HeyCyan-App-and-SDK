@@ -31,6 +31,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /**
@@ -501,6 +502,7 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                         }
                     }
                 }
+                GeminiLiveTools.LOOK_AT_VIEW -> launchLookAtView(sessionClient, id, name)
                 else -> {
                     if (!LiveControlToolPolicy.handles(name)) {
                         sessionClient.sendToolResponse(id, name, JSONObject().put("result", "error").put("message", "Unknown tool"))
@@ -517,6 +519,86 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                         sessionClient.sendToolResponse(id, name, (outcome ?: LiveControlOutcome.failed("Unknown tool")).toResponse())
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * `look_at_view`: the AI shutter (Eyevue `0x22 0x31`) streams a fresh JPEG to the phone and the
+     * frame goes into the running conversation, so Gemini can answer what the wearer is looking at.
+     *
+     * It shares [GeminiLiveVisionController.captureLock] with the automatic still and the physical
+     * photo button, so two shutters never run on one link, and it holds the turn's audio tail until
+     * the image is in (the same pairing the automatic still uses). The glasses' own AI session and
+     * the `0x56` close after the transfer stay inside [EyevueManager]: no Live socket is touched.
+     */
+    private fun launchLookAtView(sessionClient: GeminiLiveClient, id: String, name: String) {
+        if (stopping) {
+            sessionClient.sendToolResponse(id, name, LiveControlOutcome.failed("The Live session is ending.").toResponse())
+            return
+        }
+        cancelResponseIdleTimeout("glasses view request")
+        serviceScope.launch {
+            val device = com.fersaiyan.cyanbridge.devices.DeviceProfileStore.selectedClass(this@GeminiLiveForegroundService)
+            if (!LiveControlToolPolicy.usesGlassesCommands(device)) {
+                sessionClient.sendToolResponse(
+                    id, name, LiveControlOutcome.failed("These glasses have no camera this app can read.").toResponse(),
+                )
+                return@launch
+            }
+            if (!deviceControls.glassesConnected()) {
+                sessionClient.sendToolResponse(id, name, LiveControlOutcome.failed("The glasses are not connected.").toResponse())
+                return@launch
+            }
+            val captureLock = visionController?.captureLock
+            val acquired = captureLock == null || withTimeoutOrNull(CAPTURE_LOCK_WAIT_MS) { captureLock.lock() } != null
+            if (!acquired) {
+                sessionClient.sendToolResponse(
+                    id, name,
+                    LiveControlOutcome.failed("The glasses are already taking a picture. Ask again in a moment.").toResponse(),
+                )
+                return@launch
+            }
+            // Hold the current turn's audio tail so the photo lands before Gemini answers it.
+            sessionClient.deferAudioForVisualContext()
+            sessionClient.recordVisionCaptureStarted()
+            var captured = false
+            var captureError: Throwable? = null
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        GeminiLiveGlassesImageCapture(this@GeminiLiveForegroundService)
+                            .capture(ImageQuestionPreferences.thumbnailQuality(this@GeminiLiveForegroundService))
+                    }
+                }
+                val jpeg = result.getOrNull()
+                if (jpeg == null) {
+                    captureError = result.exceptionOrNull()
+                    Log.w(TAG, "Live view capture failed", captureError)
+                    sessionClient.sendToolResponse(
+                        id, name,
+                        LiveControlOutcome.failed(captureError?.message ?: "The glasses did not take a photo.").toResponse(),
+                    )
+                    return@launch
+                }
+                captured = true
+                visionStatus = "Glasses vision: view photo sent on request"
+                currentDetail = "Glasses photo queued for Gemini Live"
+                if (client === sessionClient && !stopping) updateNotification()
+                val answered = sessionClient.sendToolPhoto(
+                    id, name, jpeg,
+                    LiveControlOutcome.done("Photo captured from the glasses and sent into this conversation; look at it and answer what the user asked.")
+                        .toResponse(),
+                )
+                if (!answered) {
+                    sessionClient.sendToolResponse(
+                        id, name, LiveControlOutcome.failed("The photo could not be sent to the conversation.").toResponse(),
+                    )
+                }
+            } finally {
+                sessionClient.recordVisionCaptureFinished(captured, captureError)
+                if (captureLock != null) captureLock.unlock()
+                sessionClient.releaseAudioAfterVisualContext()
             }
         }
     }
@@ -608,6 +690,8 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         private const val MAX_WORK_DURATION_MS = 15L * 60L * 1000L
         /** Gemini speaks a goodbye / hand-over line before Live ends; never wait longer than this. */
         private const val END_AFTER_REPLY_TIMEOUT_MS = 8_000L
+        /** Longest a view photo waits for the glasses camera another capture already holds. */
+        private const val CAPTURE_LOCK_WAIT_MS = 3_000L
         private const val ACTION_START = "com.fersaiyan.cyanbridge.action.GEMINI_LIVE_START"
         private const val ACTION_STOP = "com.fersaiyan.cyanbridge.action.GEMINI_LIVE_STOP"
         private const val EXTRA_LANGUAGE = "language"
