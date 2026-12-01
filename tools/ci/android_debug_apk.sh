@@ -46,6 +46,16 @@ echo "== Shared protocol tests and debug APK"
   :shared:portabilityTest \
   :app:assembleDebug
 
+# The Live token routing, direct-key prefs and settings changes this fork adds are covered by app
+# unit tests that the upstream self-hosted workflow does not run for the fork. Keep the gate narrow
+# so an unrelated test elsewhere cannot block a field-test APK.
+echo "== Live unit tests"
+./gradlew --no-daemon --stacktrace --max-workers=4 \
+  :app:testDebugUnitTest \
+  --tests 'com.fersaiyan.cyanbridge.ai.live.GeminiLiveDirectPrefsTest' \
+  --tests 'com.fersaiyan.cyanbridge.ai.live.GeminiLiveProtocolTest' \
+  --tests 'com.fersaiyan.cyanbridge.ai.live.GeminiLiveSocketFailurePolicyTest'
+
 apk=app/build/outputs/apk/debug/app-debug.apk
 echo "== APK"
 ls -l "$apk"
