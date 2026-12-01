@@ -186,6 +186,9 @@ internal object GeminiLiveProtocol {
     /** Query parameter asking the Free/Economy proxy to announce its client-turn capabilities. */
     const val PROXY_CAPABILITIES_QUERY = "client_turns"
 
+    /** Host of Google's own Live endpoint (a `direct` session with the user's API key). */
+    private const val DIRECT_GOOGLE_HOST = "generativelanguage.googleapis.com"
+
     /** A `realtimeInput` media blob; [field] is the current `audio` / `video` field name. */
     fun buildRealtimeBlob(field: String, mimeType: String, bytes: ByteArray): String {
         val realtimeInput = JSONObject().put(
@@ -231,7 +234,11 @@ internal object GeminiLiveProtocol {
         }
         // Free-tier Live requires x-goog-api-key alongside the ephemeral token (or alone).
         // DefaultGeminiLiveTokenProvider populates apiKey from debug prefs; Direct provider always does.
-        config.apiKey?.takeIf { it.isNotBlank() }?.let { builder.header("x-goog-api-key", it) }
+        // A direct Google URL already carries the same key as its `key` query parameter, so the header
+        // is only added for relay URLs.
+        config.apiKey
+            ?.takeIf { it.isNotBlank() && !config.websocketUrl.contains(DIRECT_GOOGLE_HOST) }
+            ?.let { builder.header("x-goog-api-key", it) }
         // Send app language so free queue 429 can be localized (too many free users)
         runCatching {
             val langTag = languageTag()

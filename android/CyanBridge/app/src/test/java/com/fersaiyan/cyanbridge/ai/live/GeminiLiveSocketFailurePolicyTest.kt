@@ -84,6 +84,17 @@ class GeminiLiveSocketFailurePolicyTest {
         )
     }
 
+    @Test
+    fun `a direct Google session stops on a rejected key instead of retrying`() {
+        val direct = config(reservationId = "direct")
+        assertTrue(GeminiLiveSocketFailurePolicy.classify(direct, 401, "", null) is Outcome.DirectRejected)
+        assertTrue(GeminiLiveSocketFailurePolicy.classify(direct, 403, "", null) is Outcome.DirectRejected)
+        assertTrue(GeminiLiveSocketFailurePolicy.classify(direct, 400, "", null) is Outcome.DirectRejected)
+        // A busy or unavailable Google endpoint is still worth retrying.
+        assertEquals(Outcome.Retryable, GeminiLiveSocketFailurePolicy.classify(direct, 429, "", null))
+        assertEquals(Outcome.Retryable, GeminiLiveSocketFailurePolicy.classify(direct, 503, "", null))
+    }
+
     private fun config(reservationId: String, freeTier: Boolean = false, economy: Boolean = false) =
         LiveTokenConfig("", "m", "wss://x", Long.MAX_VALUE, reservationId, economy = economy, freeTier = freeTier)
 }

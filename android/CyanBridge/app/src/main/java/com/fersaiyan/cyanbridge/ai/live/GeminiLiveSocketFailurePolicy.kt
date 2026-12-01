@@ -17,6 +17,12 @@ internal object GeminiLiveSocketFailurePolicy {
         /** The free proxy is full (any 429); a null [detail] means use the localized queue text. */
         data class FreeQueued(val detail: String?) : Outcome
 
+        /**
+         * Google refused a direct session with the user's own key. Retrying would fail the same way
+         * on every attempt, so this is terminal until the key or model changes.
+         */
+        data class DirectRejected(val detail: String) : Outcome
+
         object Retryable : Outcome
     }
 
@@ -42,6 +48,15 @@ internal object GeminiLiveSocketFailurePolicy {
                     402 -> "Live quota exhausted. Please wait for quota reset or upgrade."
                     429 -> "Live is busy or another session is active. Please try again shortly."
                     else -> "Unable to start Economy Live. Check your Pro subscription and try again."
+                },
+            )
+        }
+        if (config.reservationId == "direct" && httpCode != null && httpCode in 400..403) {
+            return Outcome.DirectRejected(
+                when (httpCode) {
+                    401, 403 -> "Google rejected the Gemini API key. Check the key in Settings, or delete it to use the CyanBridge proxy again."
+                    400 -> "Gemini Live rejected the setup. Check the model name in Settings."
+                    else -> "Gemini Live refused the connection ($httpCode)."
                 },
             )
         }

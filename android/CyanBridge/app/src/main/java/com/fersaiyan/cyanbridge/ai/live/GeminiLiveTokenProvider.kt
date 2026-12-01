@@ -54,6 +54,7 @@ class DefaultGeminiLiveTokenProvider(
     private val http: OkHttpClient = OkHttpClient(),
 ) : GeminiLiveTokenProvider {
     override suspend fun requestToken(language: String, imagePrompt: String, tools: List<String>): LiveTokenConfig {
+        directConfig()?.let { return it }
         val account = ProSubscriptionRelayClient.fetchAccountInfo(appContext).getOrThrow()
         val authToken = account.apiToken.trim()
         check(authToken.isNotBlank()) { "Sign in to CyanBridge before starting Gemini Live" }
@@ -141,5 +142,31 @@ class DefaultGeminiLiveTokenProvider(
                 setupJson = json.optString("setup_json").takeIf { it.isNotBlank() },
             )
         }
+    }
+
+    /**
+     * A saved user Gemini API key connects straight to Google: no CyanBridge account, no login
+     * check, no relay call and no relay reservation, so the free proxy's daily limit never applies.
+     * Null keeps the normal relay route.
+     */
+    private fun directConfig(): LiveTokenConfig? {
+        val saved = GeminiLiveDirectPrefs.snapshot(appContext)
+        if (!saved.isConfigured) return null
+        return LiveTokenConfig(
+            token = "",
+            model = saved.resolvedModel,
+            websocketUrl = GeminiLiveDirectPrefs.websocketUrl(saved.apiKey),
+            expiresAtMs = System.currentTimeMillis() + 24 * 60 * 60 * 1000L,
+            reservationId = DIRECT_RESERVATION_ID,
+            authorizationHeader = null,
+            apiKey = saved.apiKey,
+            economy = false,
+            freeTier = false,
+        )
+    }
+
+    private companion object {
+        /** [LiveTokenConfig.reservationId] of a session that talks to Google directly. */
+        const val DIRECT_RESERVATION_ID = "direct"
     }
 }

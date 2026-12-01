@@ -128,6 +128,29 @@ class GeminiLiveProtocolTest {
         assertEquals("https://live.example/ws?key=1", direct.url.toString())
     }
 
+    @Test
+    fun `direct Google session keeps its key in the URL and adds no second credential`() {
+        val direct = LiveTokenConfig(
+            token = "",
+            model = "models/gemini-3.1-flash-live-preview",
+            websocketUrl = GeminiLiveDirectPrefs.websocketUrl("AIzaTESTKEY123"),
+            expiresAtMs = Long.MAX_VALUE,
+            reservationId = "direct",
+            apiKey = "AIzaTESTKEY123",
+        )
+        val request = GeminiLiveProtocol.buildConnectRequest(direct, "vid-1", requestImageTurns = true) { "ko" }
+
+        assertEquals(
+            "https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent" +
+                "?key=AIzaTESTKEY123",
+            request.url.toString(),
+        )
+        assertNull(request.header("Authorization"))
+        // The key is already a query parameter; a second credential header would duplicate it.
+        assertNull(request.header("x-goog-api-key"))
+        assertEquals("ko", request.header("Accept-Language"))
+    }
+
     // endregion
 
     // region incoming frames

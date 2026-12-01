@@ -62,6 +62,7 @@ import com.fersaiyan.cyanbridge.shared.settings.AgentProviderType
 import com.fersaiyan.cyanbridge.shared.settings.SettingsSection
 import com.fersaiyan.cyanbridge.shared.settings.QuestionRoutingMode
 import com.fersaiyan.cyanbridge.ai.router.QuestionRoutingPrefs
+import com.fersaiyan.cyanbridge.ai.live.GeminiLiveDirectPrefs
 import com.fersaiyan.cyanbridge.ai.speaker.SpeakerModelDownloads
 import com.fersaiyan.cyanbridge.ai.speaker.SpeakerModelStore
 import com.fersaiyan.cyanbridge.ai.speaker.SpeakerModels
@@ -218,6 +219,7 @@ class SettingsDestination : NavScreen(), SettingsScreenActions {
         val memoryMode = MemoryModeManager.getSelectedMode(this)
         val providerType = AutomationPrefs.getProviderType(this)
         val imageQuestionSettings = ImageQuestionPreferences.get(this)
+        val directKey = GeminiLiveDirectPrefs.snapshot(this)
         settingsUiState = SettingsUiState(
             isProSubscribed = ProSubscriptionPrefs.isActiveLocally(this),
             proPlan = formatPlan(ProSubscriptionPrefs.getPlan(this)),
@@ -255,7 +257,36 @@ class SettingsDestination : NavScreen(), SettingsScreenActions {
             visionAssistanceEnabled = VisionAssistancePreferences.isEnabled(visionAssistancePreferences()),
             mediaSyncFlowAvailable = true,
             mediaSyncFlow = AppPrefs.Main.mediaSyncFlow[this],
+            geminiDirectLiveAvailable = true,
+            geminiDirectKeyConfigured = directKey.isConfigured,
+            geminiDirectKeyHint = directKey.hint,
+            geminiDirectModel = directKey.model,
+            geminiDirectDefaultModel = GeminiLiveDirectPrefs.DEFAULT_MODEL.removePrefix("models/"),
         )
+    }
+
+    override fun saveGeminiLiveDirectKey(apiKey: String, model: String) {
+        val key = apiKey.trim()
+        if (key.isBlank()) return
+        GeminiLiveDirectPrefs.setApiKey(this, key)
+        GeminiLiveDirectPrefs.setModel(this, model)
+        val hint = GeminiLiveDirectPrefs.maskedHint(this)
+        Toast.makeText(
+            this,
+            "Gemini API 키 저장됨 ($hint). Live가 Google에 직접 연결됩니다.",
+            Toast.LENGTH_LONG,
+        ).show()
+        refreshSettingsUi()
+    }
+
+    override fun clearGeminiLiveDirectKey() {
+        GeminiLiveDirectPrefs.clear(this)
+        Toast.makeText(
+            this,
+            "Gemini API 키를 삭제했습니다. Live는 다시 CyanBridge 프록시를 사용합니다.",
+            Toast.LENGTH_LONG,
+        ).show()
+        refreshSettingsUi()
     }
 
     override fun setMediaSyncFlow(flow: GlassesSyncFlow?) {

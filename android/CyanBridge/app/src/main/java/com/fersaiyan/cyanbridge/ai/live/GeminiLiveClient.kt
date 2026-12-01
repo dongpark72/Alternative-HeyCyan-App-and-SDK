@@ -139,7 +139,9 @@ class GeminiLiveClient(
                     if (!session.active.get()) return@onSuccess
                     session.tokenConfig = it
                     session.visionReportConfig = it
-                    Log.i(TAG, "Live token ok model=${it.model} reservation=${it.reservationId} url=${it.websocketUrl.take(80)} expires=${it.expiresAtMs} auth=${it.authorizationHeader?.take(20)} apiKey=${if (it.apiKey.isNullOrBlank()) "none" else "present"}")
+                    // A direct session's URL carries the user's API key, so only its endpoint is logged.
+                    val tokenUrl = if (it.reservationId == "direct") GeminiLiveDirectPrefs.safeEndpointLabel(it.websocketUrl) else it.websocketUrl.take(80)
+                    Log.i(TAG, "Live token ok model=${it.model} reservation=${it.reservationId} url=$tokenUrl expires=${it.expiresAtMs} auth=${it.authorizationHeader?.take(20)} apiKey=${if (it.apiKey.isNullOrBlank()) "none" else "present"}")
                     connectOrReconnect()
                 }
                 .onFailure {
@@ -438,6 +440,15 @@ class GeminiLiveClient(
             }
             if (socket === webSocket) socket = null
             session.setupComplete.set(false)
+            if (config.reservationId == "direct" && (code == 1007 || code == 1008)) {
+                // Google names its reason (an unsupported model, a setup field it will not accept).
+                // Reconnecting would be refused the same way, so report it and stop.
+                Log.w(TAG, "Direct Gemini Live refused the session code=$code reason=${reason.take(160)}")
+                stop()
+                listener.onAnnouncement(GeminiLiveAnnouncement.GENERIC_FAILURE)
+                setState(GeminiLiveState.ERROR, directRefusalDetail(code, reason))
+                return
+            }
             if (failedBeforeSetup(config, wasSetupComplete, "Gemini Live connection failed ($code). Please try again.")) return
             if (session.active.get() && GeminiLiveSessionPolicy.requiresExplicitRestart(config.freeTier, config.economy)) {
                 Log.i(TAG, "Metered Live socket closed; a new connection requires a user action")
@@ -474,6 +485,13 @@ class GeminiLiveClient(
                     setState(GeminiLiveState.ERROR, outcome.detail)
                     return
                 }
+                is GeminiLiveSocketFailurePolicy.Outcome.DirectRejected -> {
+                    // The same key and model would fail again on every retry.
+                    stop()
+                    listener.onAnnouncement(GeminiLiveAnnouncement.GENERIC_FAILURE)
+                    setState(GeminiLiveState.ERROR, outcome.detail)
+                    return
+                }
                 is GeminiLiveSocketFailurePolicy.Outcome.FreeQueued -> {
                     val queuedDetail = outcome.detail ?: localizedFreeQueueMessage()
                     session.active.set(false)
@@ -492,6 +510,13 @@ class GeminiLiveClient(
             }
             reconnectAfterDrop(config, wasSetupComplete, listeningDurationMs, t.message.orEmpty())
         }
+    }
+
+    /** The reason a direct session was refused, plus what would fix it; Google echoes no credentials. */
+    private fun directRefusalDetail(code: Int, reason: String): String {
+        val cause = reason.trim().take(200)
+        val hint = "Check the model name and the API key in Settings, or delete the key to use the CyanBridge proxy."
+        return if (cause.isBlank()) "Gemini Live refused the session ($code). $hint" else "Gemini Live refused the session ($code). $hint\n$cause"
     }
 
     /** A private reservation that never reached setupComplete is released and not retried. */

@@ -52,6 +52,15 @@
     <string name="settings_view_plans">View plans</string>
     <string name="settings_provider_description">Choose the provider used by the Local / Pro / Tasker mode on the Glasses screen.</string>
     <string name="settings_configure_local_models">Configure local models</string>
+    <string name="settings_gemini_direct_title">Gemini API key (direct Live)</string>
+    <string name="settings_gemini_direct_description">Use your own Google AI Studio key so Gemini Live connects straight to Google: no CyanBridge login, and the free proxy\'s 25 minutes a day do not apply. The key is stored encrypted on this phone only.</string>
+    <string name="settings_gemini_direct_configured">Key saved %1$s. Live connects directly to Google.</string>
+    <string name="settings_gemini_direct_not_configured">No key saved. Live uses the CyanBridge free proxy (25 minutes a day).</string>
+    <string name="settings_gemini_direct_key_label">Gemini API key</string>
+    <string name="settings_gemini_direct_key_placeholder">AIza…</string>
+    <string name="settings_gemini_direct_model_label">Model (optional)</string>
+    <string name="settings_gemini_direct_save">Save key</string>
+    <string name="settings_gemini_direct_delete">Delete key</string>
     <string name="settings_delete_passive_ocr">Delete passive OCR capture</string>
     <string name="settings_vault_status">Vault is %1$s.</string>
     <string name="settings_vault_locked">locked</string>

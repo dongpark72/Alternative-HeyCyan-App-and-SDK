@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -58,6 +59,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.fersaiyan.cyanbridge.shared.generated.resources.*
 import com.fersaiyan.cyanbridge.shared.navigation.AppDestination
@@ -118,6 +121,16 @@ data class SettingsUiState(
     val mediaSyncFlowAvailable: Boolean = false,
     /** The remembered media sync flow; null asks on every Sync tap. */
     val mediaSyncFlow: GlassesSyncFlow? = null,
+    /** A user-owned Gemini API key for a direct Live connection is Android-only for now. */
+    val geminiDirectLiveAvailable: Boolean = false,
+    /** Whether a direct Live API key is saved on this device. */
+    val geminiDirectKeyConfigured: Boolean = false,
+    /** Masked form of the saved key (`AIza…f3d9`); never the whole key. */
+    val geminiDirectKeyHint: String = "",
+    /** A saved model override; blank means the app's own default model. */
+    val geminiDirectModel: String = "",
+    /** Model used when the override is blank, shown as the field's placeholder. */
+    val geminiDirectDefaultModel: String = "",
 )
 
 /** Platform-owned effects stay in the platform layer; this composable only renders state and dispatches intent. */
@@ -156,6 +169,10 @@ interface SettingsScreenActions {
     fun downloadVoiceModel() = Unit
     fun setVisionAssistanceEnabled(enabled: Boolean) = Unit
     fun setMediaSyncFlow(flow: GlassesSyncFlow?) = Unit
+    /** Saves the user's own Gemini API key (and optional model) for a direct Live connection. */
+    fun saveGeminiLiveDirectKey(apiKey: String, model: String) = Unit
+    /** Forgets the saved key, so Live goes back through the CyanBridge relay. */
+    fun clearGeminiLiveDirectKey() = Unit
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalResourceApi::class)
@@ -578,6 +595,7 @@ private fun AiAutomationContent(state: SettingsUiState, actions: SettingsScreenA
             Text(stringResource(Res.string.settings_configure_local_models))
         }
     }
+    if (state.geminiDirectLiveAvailable) GeminiLiveDirectContent(state, actions)
     QuestionRoutingContent(state, actions)
     Text(
         text = stringResource(Res.string.image_questions_title),
@@ -602,6 +620,91 @@ private fun AiAutomationContent(state: SettingsUiState, actions: SettingsScreenA
     ) {
         TextButton(onClick = actions::resetDefaultImageQuestion, shapes = ButtonDefaults.shapes()) {
             Text(stringResource(Res.string.reset_default_image_question))
+        }
+    }
+}
+
+@OptIn(ExperimentalResourceApi::class)
+@Composable
+private fun GeminiLiveDirectContent(state: SettingsUiState, actions: SettingsScreenActions) {
+    // The key is only ever shown masked: the field starts empty and is cleared after saving.
+    var apiKeyInput by rememberSaveable { mutableStateOf("") }
+    var modelInput by rememberSaveable { mutableStateOf(state.geminiDirectModel) }
+    HorizontalDivider()
+    Text(
+        text = stringResource(Res.string.settings_gemini_direct_title),
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+    )
+    Text(
+        text = stringResource(Res.string.settings_gemini_direct_description),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(
+        text = if (state.geminiDirectKeyConfigured) {
+            stringResource(Res.string.settings_gemini_direct_configured, state.geminiDirectKeyHint)
+        } else {
+            stringResource(Res.string.settings_gemini_direct_not_configured)
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (state.geminiDirectKeyConfigured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("settings_gemini_direct_status"),
+    )
+    OutlinedTextField(
+        value = apiKeyInput,
+        onValueChange = { apiKeyInput = it.trim() },
+        label = { Text(stringResource(Res.string.settings_gemini_direct_key_label)) },
+        placeholder = { Text(stringResource(Res.string.settings_gemini_direct_key_placeholder)) },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_gemini_direct_key"),
+    )
+    OutlinedTextField(
+        value = modelInput,
+        onValueChange = { modelInput = it.trim() },
+        label = { Text(stringResource(Res.string.settings_gemini_direct_model_label)) },
+        placeholder = { Text(state.geminiDirectDefaultModel) },
+        singleLine = true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("settings_gemini_direct_model"),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedButton(
+            onClick = {
+                actions.saveGeminiLiveDirectKey(apiKeyInput, modelInput)
+                apiKeyInput = ""
+            },
+            enabled = apiKeyInput.isNotBlank(),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("settings_gemini_direct_save"),
+            shapes = ButtonDefaults.shapes(),
+        ) {
+            Text(stringResource(Res.string.settings_gemini_direct_save))
+        }
+        if (state.geminiDirectKeyConfigured) {
+            OutlinedButton(
+                onClick = {
+                    actions.clearGeminiLiveDirectKey()
+                    apiKeyInput = ""
+                    modelInput = ""
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("settings_gemini_direct_delete"),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                shapes = ButtonDefaults.shapes(),
+            ) {
+                Text(stringResource(Res.string.settings_gemini_direct_delete))
+            }
         }
     }
 }

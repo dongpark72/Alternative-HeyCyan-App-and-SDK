@@ -52,6 +52,17 @@ object AssistantPrefs {
     }
 
     /**
+     * The user's own Google AI Studio key for a direct Gemini Live WebSocket. Encrypted at rest;
+     * the app never writes it to a plain preference, a log, or a backup.
+     */
+    object GeminiLiveDirect : PrefsFile("gemini_live_direct", secure = true) {
+        /** `AIza...` key from aistudio.google.com; blank sends Live through the relay again. */
+        val apiKey = string("api_key", "")
+        /** Optional `models/...` override; blank uses the app's verified default model. */
+        val model = string("model", "")
+    }
+
+    /**
      * OpenAI-compatible server behind the Local provider. The API key is in [RemoteOpenAiSecrets]
      * on Android and in the Keychain on iOS.
      */
@@ -81,7 +92,7 @@ object AssistantPrefs {
     }
 
     val files: List<PrefsFile> = listOf(
-        Provider, WakeWord, ImageQuestions, LegacyVisionProfile, Language, GeminiLive,
+        Provider, WakeWord, ImageQuestions, LegacyVisionProfile, Language, GeminiLive, GeminiLiveDirect,
         RemoteOpenAi, RemoteOpenAiSecrets, QuestionRouting,
     )
 }
