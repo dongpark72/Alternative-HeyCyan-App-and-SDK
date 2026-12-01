@@ -54,7 +54,8 @@ echo "== Live unit tests"
   :app:testDebugUnitTest \
   --tests 'com.fersaiyan.cyanbridge.ai.live.GeminiLiveDirectPrefsTest' \
   --tests 'com.fersaiyan.cyanbridge.ai.live.GeminiLiveProtocolTest' \
-  --tests 'com.fersaiyan.cyanbridge.ai.live.GeminiLiveSocketFailurePolicyTest'
+  --tests 'com.fersaiyan.cyanbridge.ai.live.GeminiLiveSocketFailurePolicyTest' \
+  --tests 'com.fersaiyan.cyanbridge.ai.live.LiveControlToolPolicyTest'
 
 apk=app/build/outputs/apk/debug/app-debug.apk
 echo "== APK"

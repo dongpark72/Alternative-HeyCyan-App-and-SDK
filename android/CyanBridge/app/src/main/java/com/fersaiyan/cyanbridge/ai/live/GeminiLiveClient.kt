@@ -338,7 +338,10 @@ class GeminiLiveClient(
     private fun requestToken(language: String, imagePrompt: String): LiveTokenConfig {
         val tools = listener.liveTools()
         sessionTools = tools
-        return kotlinx.coroutines.runBlocking { effectiveTokenProvider.requestToken(language, imagePrompt, tools) }
+        // The relay declares only its own names; the device controls travel in the client-built setup
+        // of a direct session, so a relay is never asked for a tool it cannot declare.
+        val relayTools = tools.filter { it in GeminiLiveTools.RELAY_TOOLS }
+        return kotlinx.coroutines.runBlocking { effectiveTokenProvider.requestToken(language, imagePrompt, relayTools) }
     }
 
     /** Answers a [Listener.onToolCall]; false when the socket is gone. */
@@ -567,7 +570,7 @@ class GeminiLiveClient(
             imagePrompt = session.imagePrompt,
             systemPrompt = session.systemPrompt,
             storedSystemPrompt = { ProSubscriptionAiPrefs.getSystemPrompt(appContext) },
-            tools = sessionTools,
+            tools = setupTools(config),
         )
         // Do not log the user-provided system instruction or session-resumption handle.
         Log.i(TAG, "Sending Live setup model=${config.model} serverProvided=${setup.serverProvided} resuming=${!session.sessionResumptionHandle.isNullOrBlank()}")
@@ -575,6 +578,14 @@ class GeminiLiveClient(
             "Live setup could not be sent"
         }
     }
+
+    /**
+     * Tools this setup may declare. A Free/Economy proxy session keeps exactly the relay's own names,
+     * because its setup must mirror the proxy's; a direct session adds the glasses camera/recorder
+     * and the phone's media controls, which only a client-built setup can declare.
+     */
+    private fun setupTools(config: LiveTokenConfig): List<String> =
+        if (config.freeTier || config.economy) sessionTools.filter { it in GeminiLiveTools.RELAY_TOOLS } else sessionTools
 
     private fun handleServerMessage(raw: String) {
         // Server messages carry transcripts and answers: log their size and top-level keys only.

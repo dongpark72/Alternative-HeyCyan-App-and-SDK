@@ -71,6 +71,9 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
     private var pendingEndAction: (() -> Unit)? = null
     private var pendingEndTimeout: Job? = null
 
+    /** On-glasses camera/recorder buttons and the phone's media volume and transport keys. */
+    private val deviceControls by lazy { LiveDeviceControls(this) }
+
     private val powerManager by lazy { getSystemService(Context.POWER_SERVICE) as PowerManager }
     private val notificationManager by lazy { getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
 
@@ -456,6 +459,13 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
         if (com.fersaiyan.cyanbridge.localagent.LocalAgentController.unavailableReason(this@GeminiLiveForegroundService) == null) {
             add(GeminiLiveTools.PHONE_TASK)
         }
+        // Declared once at setup, so the glasses controls are offered whenever the link is up now:
+        // the runtime answers "already recording" rather than hiding a tool mid-conversation.
+        addAll(
+            runCatching { deviceControls.tools() }
+                .onFailure { Log.w(TAG, "Live device tools unavailable: ${it.message}") }
+                .getOrDefault(emptyList()),
+        )
     }
 
     override fun onToolCall(id: String, name: String, args: JSONObject) {
@@ -491,7 +501,22 @@ class GeminiLiveForegroundService : Service(), GeminiLiveClient.Listener {
                         }
                     }
                 }
-                else -> sessionClient.sendToolResponse(id, name, JSONObject().put("result", "error").put("message", "Unknown tool"))
+                else -> {
+                    if (!LiveControlToolPolicy.handles(name)) {
+                        sessionClient.sendToolResponse(id, name, JSONObject().put("result", "error").put("message", "Unknown tool"))
+                    } else {
+                        // The BLE write and the media key are blocking: keep them off the main thread,
+                        // then answer Gemini with what the link actually confirmed.
+                        val outcome = withContext(Dispatchers.IO) {
+                            runCatching { deviceControls.run(name) }
+                                .getOrElse { error ->
+                                    Log.w(TAG, "Live device tool $name failed: ${error.message}")
+                                    LiveControlOutcome.failed("The glasses did not accept the command.")
+                                }
+                        }
+                        sessionClient.sendToolResponse(id, name, (outcome ?: LiveControlOutcome.failed("Unknown tool")).toResponse())
+                    }
+                }
             }
         }
     }

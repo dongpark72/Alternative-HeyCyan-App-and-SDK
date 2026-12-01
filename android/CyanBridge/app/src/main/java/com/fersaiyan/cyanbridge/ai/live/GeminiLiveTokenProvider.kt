@@ -45,7 +45,7 @@ class LiveTokenRequestException(
 )
 
 interface GeminiLiveTokenProvider {
-    /** [tools]: [GeminiLiveTools] names the app handles this session; the relay declares them. */
+    /** [tools]: [GeminiLiveTools] names the relay declares for this session (its own names only). */
     suspend fun requestToken(language: String, imagePrompt: String, tools: List<String> = emptyList()): LiveTokenConfig
 }
 

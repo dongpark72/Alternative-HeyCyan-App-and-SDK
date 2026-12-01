@@ -465,6 +465,53 @@ class EyevueManager private constructor(context: Context) {
         }
     }
 
+    /**
+     * Live tool shutter: the manual shutter (`0x22 0x30`, [EyevueProtocol.buildManualPhotoPacket])
+     * that saves the photo on the glasses and flashes the LED — byte-identical to the homescreen
+     * camera button. The AI shutter (`0x22 0x31`) is deliberately not used: it streams the image to
+     * the phone instead of keeping it on the glasses.
+     *
+     * Null when the frame went out; otherwise the reason it did not (the link is busy with another
+     * capture, or the write failed).
+     */
+    suspend fun takeStoredPhotoNow(): String? =
+        cameraCommandNow(EyevueProtocol.buildManualPhotoPacket(), "take photo")
+
+    /** Live tool video control ([EyevueProtocol.buildStartVideoPacket] / [buildStopVideoPacket]). */
+    suspend fun setVideoRecordingNow(start: Boolean): String? {
+        val reason = cameraCommandNow(
+            if (start) EyevueProtocol.buildStartVideoPacket() else EyevueProtocol.buildStopVideoPacket(),
+            if (start) "start video" else "stop video",
+        )
+        if (reason == null) _state.value = _state.value.copy(isVideoRecording = start)
+        return reason
+    }
+
+    /** Live tool audio-only recording ([EyevueProtocol.buildAudioPacket]). */
+    suspend fun setAudioRecordingNow(start: Boolean): String? {
+        val reason = cameraCommandNow(
+            EyevueProtocol.buildAudioPacket(start),
+            if (start) "start audio recording" else "stop audio recording",
+        )
+        if (reason == null) _state.value = _state.value.copy(isAudioRecording = start)
+        return reason
+    }
+
+    /**
+     * One camera/recorder command under the shared capture lease, answered only after the write
+     * returned: a Live tool call must not claim a photo the glasses never received.
+     */
+    private suspend fun cameraCommandNow(packet: ByteArray, operation: String): String? =
+        try {
+            GlassesPhotoCapture.withCapture(DeviceClass.EYEVUE) {
+                if (sendNow(packet, operation)) null else "write failed"
+            }
+        } catch (error: Exception) {
+            // A busy capture is not a link error: only log it, so the dashboard keeps its status.
+            Log.w(TAG, "Eyevue $operation refused: ${error.message}")
+            error.message ?: "the glasses refused the command"
+        }
+
     fun requestBattery() = send(EyevueProtocol.buildGetBatteryPacket(), "get battery")
 
     fun requestMediaCount() = send(
